@@ -1,0 +1,48 @@
+.hint {
+  margin: -8px 0 12px;
+}
+
+.chevron {
+  flex-shrink: 0;
+  color: var(--soft);
+}
+
+.content:focus-visible {
+  outline-offset: -3px;
+}
+
+.totals > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+}
+
+.totals dd,
+.impact {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.net {
+  border-top: 1px solid var(--line);
+  font-weight: 670;
+}
+
+.history {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+p.history {
+  padding-top: 12px;
+}
+
+.history time {
+  color: var(--soft);
+  font-size: .79rem;
+}
+
+.impact {
+  max-width: 40%;
+}

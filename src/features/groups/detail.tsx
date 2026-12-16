@@ -1,15 +1,16 @@
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Plus, UserPlus } from 'lucide-react';
 import type { Group, Payment } from '../../contracts/ledger';
-import { money, myBalance, positions, spending, suggestions } from '../../domain/money';
+import { money, myBalance, spending, suggestions } from '../../domain/money';
 import { Avatar, Balance, GroupArt, who } from '../../ui/elements';
 import { Activity, type Inspect } from '../activity/list';
+import { MemberBalances } from '../balances/explanation';
 
 export function GroupDetail({ group, tab, addMember, addExpense, pay, inspect }: {
   group: Group; tab: string; addMember: () => void; addExpense: () => void;
   pay: (payment: Payment) => void; inspect: Inspect;
 }) {
-  const transfers = suggestions(group);
+  const transfers = tab === 'balances' ? suggestions(group) : [];
   return <>
     <Link className="text-action" href="/?view=groups"><ArrowLeft size={18}/> All groups</Link>
     <header className="page-head group-head">
@@ -22,11 +23,7 @@ export function GroupDetail({ group, tab, addMember, addExpense, pay, inspect }:
     )}</nav>
     {tab === 'expenses' && <Activity detail groups={[group]} inspect={inspect}/>}
     {tab === 'balances' && <div className="columns">
-      <section><h2>Member balances</h2><div className="panel">{positions(group).map(m => <div key={m.id} className="row">
-        <Avatar name={m.name}/><strong className="row-content">{who(group, m.id)}</strong>
-        <span className={`balance ${m.net > 0 ? 'credit' : m.net < 0 ? 'debit' : ''}`}>
-          <small>{m.net > 0 ? 'Gets back' : m.net < 0 ? 'Owes' : 'Settled up'}</small>{m.net !== 0 && <strong>{money(Math.abs(m.net))}</strong>}
-        </span></div>)}</div></section>
+      <MemberBalances key={group.id} group={group}/>
       <section><h2>Settle up</h2>
         {!transfers.length ? <p className="empty">All settled</p> : <div className="panel">{transfers.map(p => {
           const involved = [p.from, p.to].includes(group.viewerId);
