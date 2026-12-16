@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { categories, type Expense, type Group, type Save } from '../../contracts/ledger';
-import { localDate } from '../../domain/dates';
+import { dateLabel, localDate } from '../../domain/dates';
 import { money, parseMoney, splitEqual } from '../../domain/money';
 import { Avatar, who } from '../../ui/elements';
 import { Form } from '../../ui/form';
@@ -23,7 +23,7 @@ export function ExpenseForm({ groups, initial, save, repeat }: {
     ? included.map(memberId => ({ memberId, amount: parseMoney(custom[memberId] ?? '') ?? 0 }))
     : amount && included.length ? splitEqual(amount, included) : [];
   const remaining = (amount ?? 0) - shares.reduce((sum, s) => sum + s.amount, 0);
-  const duplicate = group.entries.some(e => e.kind === 'expense' && e.amount === amount && e.payerId === payerId &&
+  const duplicate = group.entries.find((e): e is Expense => e.kind === 'expense' && e.amount === amount && e.payerId === payerId &&
     e.date === date && e.description.trim().toLowerCase() === description.trim().toLowerCase());
 
   return <Form label={duplicate ? 'Save anyway' : amount ? `Save ${money(amount)}` : 'Save expense'} submit={() => {
@@ -66,6 +66,24 @@ export function ExpenseForm({ groups, initial, save, repeat }: {
         {categories.map(key => <option key={key}>{key}</option>)}</select></label>
       <label>Date<input type="date" required value={date} onChange={e => setDate(e.target.value)}/></label>
     </div>
-    {duplicate && <p className="warning" role="alert">A bill with the same name, payer, amount and date already exists in {group.name}.</p>}
+    {duplicate && <DuplicateWarning key={duplicate.id} group={group} expense={duplicate}/>}
   </Form>;
+}
+
+function DuplicateWarning({ group, expense }: { group: Group; expense: Expense }) {
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
+
+  return <div className="warning">
+    <p role="alert">A bill with the same name, payer, amount and date already exists in {group.name}.</p>
+    <button type="button" className="text-action min-w-11" aria-expanded={expanded} aria-controls={detailsId}
+      onClick={() => setExpanded(open => !open)}>{expanded ? 'Hide details' : 'View'}</button>
+    <section id={detailsId} hidden={!expanded} aria-label="Matching saved expense">
+      <h3 className="font-semibold wrap-anywhere">{expense.description}</h3>
+      <p className="subtle"><time dateTime={expense.date}>{dateLabel(expense.date)}</time> · <span>{who(group, expense.payerId)} paid {money(expense.amount)}</span></p>
+      <ul aria-label="Original participant shares" className="mt-2">{expense.shares.map(share =>
+        <li className="line" key={share.memberId}>{who(group, share.memberId)} <strong>{money(share.amount)}</strong></li>
+      )}</ul>
+    </section>
+  </div>;
 }
