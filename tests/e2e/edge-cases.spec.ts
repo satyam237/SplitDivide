@@ -122,20 +122,53 @@ test('repeat opens an editable draft dated today and a matching bill requires Sa
   await expect(page.getByText(/₹90 spent/)).toBeVisible();
 });
 
-test('duplicate warning offers a way to view the matching expense', async ({ page }) => {
+test('viewing the matching expense shows its saved shares without changing or saving the draft', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-04-18T12:00:00Z'));
   await page.goto('/?group=flat');
-  await expense(page, 'Weekly groceries').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Repeat expense' }).click();
-  const draft = page.getByRole('dialog', { name: 'Add expense' });
+  const draft = await startExpense(page, '  WEEKLY GROCERIES  ', '1320.00');
+  await draft.getByLabel('Paid by').selectOption({ label: 'Nisha' });
+  await draft.getByLabel('Category').selectOption('Travel');
+  await participant(draft, 'Nisha').uncheck();
+  await draft.getByRole('button', { name: 'Exact amounts' }).click();
+  await draft.getByLabel('You share').fill('1000');
+  await draft.getByLabel('Aman share').fill('320');
   await expect(draft.getByRole('alert')).toContainText('already exists in Flat 302');
 
-  test.fail(true, 'Known preview gap: the duplicate warning only offers Save anyway, not View (plan §4).');
-  const view = draft.getByRole('button', { name: 'View', exact: true })
-    .or(draft.getByRole('link', { name: 'View', exact: true }));
-  await expect(view).toBeVisible({ timeout: 1500 });
-  await view.click();
-  await expect(page.getByRole('dialog').getByRole('heading', { name: /^Weekly groceries ·/ })).toBeVisible();
+  const view = draft.getByRole('button', { name: 'View', exact: true });
+  const details = draft.getByRole('region', { name: 'Matching saved expense' });
+  await expect(view).toHaveAttribute('aria-expanded', 'false');
+  await expect(details).toBeHidden();
+  await view.press('Enter');
+  const hide = draft.getByRole('button', { name: 'Hide details', exact: true });
+  await expect(hide).toHaveAttribute('aria-expanded', 'true');
+  await expect(hide).toBeFocused();
+  await expect(details.getByRole('heading', { name: 'Weekly groceries' })).toBeVisible();
+  await expect(details.getByText('Today', { exact: true })).toHaveAttribute('datetime', '2026-04-18');
+  await expect(details.getByText('Nisha paid ₹1,320', { exact: true })).toBeVisible();
+  await expect(details.getByRole('list', { name: 'Original participant shares' }).getByRole('listitem'))
+    .toHaveText(['You ₹440', 'Nisha ₹440', 'Aman ₹440']);
+  const saveAnyway = draft.getByRole('button', { name: 'Save anyway', exact: true });
+  await expect(saveAnyway).toBeEnabled();
+
+  await hide.press('Space');
+  await expect(view).toHaveAttribute('aria-expanded', 'false');
+  await expect(details).toBeHidden();
+  await expect(draft.getByLabel('Description')).toHaveValue('  WEEKLY GROCERIES  ');
+  await expect(draft.getByLabel('Amount (INR)')).toHaveValue('1320.00');
+  await expect(draft.getByLabel('Date')).toHaveValue('2026-04-18');
+  await expect(draft.getByLabel('Paid by').locator('option:checked')).toHaveText('Nisha');
+  await expect(draft.getByLabel('Category')).toHaveValue('Travel');
+  await expect(draft.getByRole('button', { name: 'Exact amounts' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(participant(draft, 'Nisha')).not.toBeChecked();
+  await expect(draft.getByLabel('You share')).toHaveValue('1000');
+  await expect(draft.getByLabel('Aman share')).toHaveValue('320');
+  await expect(saveAnyway).toBeEnabled();
+
+  await draft.getByRole('button', { name: 'Close' }).click();
+  await page.reload();
+  await expect(expense(page, 'Weekly groceries')).toHaveCount(1);
+  await expect(expense(page, 'WEEKLY GROCERIES')).toHaveCount(0);
+  await expect(page.getByText(/₹2,310 spent/)).toBeVisible();
 });
 
 test('removing samples preserves a created group and a sample with a user expense', async ({ page }) => {
