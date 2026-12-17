@@ -170,7 +170,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
           <h1>{page.id === 'home' ? `Hi, ${profile.split(' ')[0]}` : page.label}</h1>
         </div>
         {page.id !== 'you' && <div className="actions" onPointerEnter={warmSheet} onFocus={warmSheet}>
-          {(page.id === 'social' || page.id === 'home') && !!groups.length && <button className="secondary" onClick={create}><Plus/>New group</button>}
+          {(page.id === 'social' || (page.id === 'home' && !!groups.length)) && <button className="secondary" onClick={create}><Plus/>New group</button>}
           {page.id === 'personal' && !personalUnavailable && <button className="primary desktop-add" onClick={add}><Plus/>Add record</button>}
           {page.id !== 'personal' && !!groups.length && <button className="primary desktop-add" onClick={add}><Plus/>Add expense</button>}
         </div>}
@@ -195,7 +195,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       </section> : page.id === 'personal' ? <PersonalLedger personal={query.data.personal} add={addRecord}
         inspect={entry => open({ kind: 'Record details', entry })} groups={groups} accountId={shared?.accountId}
         client={shared}
-        repeat={(group, expense, onPosted) => open({ kind: 'Add expense', group, repeat: expense, onPosted })}/> : !groups.length ? <section className="notice"><h2>Who are you splitting with?</h2>
+        repeat={(group, expense, onPosted) => open({ kind: 'Add expense', group, repeat: expense, onPosted })}/> : page.id === 'home' && !groups.length ? <section className="notice"><h2>Who are you splitting with?</h2>
         <p>Create a group for your trip, home or next dinner.</p><button className="primary" onClick={create}><Plus/>Create your first group</button></section> : <>
         {page.id === 'home' && <>
           <Summary groups={groups}/>
@@ -215,7 +215,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
               aria-current={socialTab === item.id ? 'page' : undefined}>{item.label}</Link>)}
           </nav>
           {socialTab === 'groups'
-            ? <GroupList groups={groups}/>
+            ? groups.length ? <GroupList groups={groups}/>
+              : <div className="empty items-center">No groups yet. <button className="text-action" onClick={create}>Create a group</button></div>
             : friendKey
               ? <FriendDetail client={shared?.social} groups={groups} friendKey={friendKey}/>
               : <FriendList client={shared?.social} groups={groups}/>}
