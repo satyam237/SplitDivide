@@ -28,7 +28,10 @@ async function mockAuth(page: Page, origin: string, optional = false) {
       expect(url.searchParams.get('prompt')).toBe('select_account');
       expect(url.searchParams.get('redirect_to')).toBe(origin + '/');
       expect(url.searchParams.get('code_challenge')).toBeTruthy();
-      return route.fulfill({ status: 302, headers: { location: origin + '/?code=google-callback' } });
+      // WebKit cannot fulfill synthetic 302 responses through Playwright routing.
+      const target = origin + '/?code=google-callback';
+      return route.fulfill({ headers: { ...headers, 'content-type': 'text/html' },
+        body: `<!doctype html><script>location.replace(${JSON.stringify(target)})</script>` });
     }
     const body = request.postDataJSON();
     if (path === 'signup') {

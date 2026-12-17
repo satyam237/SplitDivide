@@ -4,7 +4,7 @@ const port = Number(process.env.SHARED_E2E_PORT ?? 3110);
 const baseURL = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: './tests/shared',
-  use: { baseURL, trace: 'retain-on-failure' },
+  use: { baseURL, trace: 'retain-on-failure', serviceWorkers: 'block' },
   webServer: {
     // A shared-mode production build; no connection to a real Supabase project.
     env: {
