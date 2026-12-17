@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { LedgerError, type SharedStore } from '../../contracts/shared';
 import { createSharedStore, type Connection, type Database } from './store';
 import { createSocialStore } from './social';
+import { createScheduleStore, runReminderJob } from './schedule';
 
 let sharedStore: SharedStore | undefined;
 let pool: ReturnType<typeof postgres> | undefined;
@@ -52,4 +53,12 @@ export function getSharedStore(): SharedStore {
 
 export function getSocialStore() {
   return createSocialStore(storeDatabase());
+}
+
+export function getScheduleStore() {
+  return createScheduleStore(storeDatabase());
+}
+
+export function runScheduledReminders() {
+  return runReminderJob(storeDatabase());
 }

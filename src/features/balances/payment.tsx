@@ -10,14 +10,14 @@ export function PaymentForm({ group, payment, save }: { group: Group; payment: P
   const amount = parseMoney(text);
   const { from, to } = payment;
   return <Form label="Record payment" submit={() => {
-    if (!amount || amount > payment.amount) throw new Error(`Enter an amount up to ${money(payment.amount)}.`);
+    if (!amount || amount > payment.amount) throw new Error(`Enter an amount up to ${money(payment.amount, group.currency)}.`);
     return save({ type: 'recordPayment', groupId: group.id, revision: group.revision, from, to, amount });
   }}>
     <h3>{who(group, from)} → {who(group, to)} · {group.name}</h3>
     {group.settlement?.mode === 'leader' && <p className="hint">Through the group leader · {who(group, group.settlement.creatorId)}</p>}
-    <label>Amount paid (INR)<input type="text" inputMode="decimal" required value={text} onChange={e => setText(e.target.value)}/></label>
-    {amount && amount <= payment.amount && <p>Remaining on this suggestion: <strong>{money(payment.amount - amount)}</strong></p>}
-    {from === group.viewerId && !!amount && amount <= payment.amount &&
+    <label>Amount paid ({group.currency})<input aria-label={`Amount paid (${group.currency})`} type="text" inputMode="decimal" required value={text} onChange={e => setText(e.target.value)}/></label>
+    {amount && amount <= payment.amount && <p>Remaining on this suggestion: <strong>{money(payment.amount - amount, group.currency)}</strong></p>}
+    {group.currency === 'INR' && from === group.viewerId && !!amount && amount <= payment.amount &&
       <UpiHandoff name={who(group, to)} amount={amount}/>}
     <p className="hint">Only record a payment that already happened. Recording it won’t transfer money.</p>
   </Form>;

@@ -1,8 +1,28 @@
 import type { Entry, Group, Member, Payment, SettlementMode, Share } from '../../contracts/ledger';
 import { amount } from '../../contracts/ledger';
 
-const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
-export const money = (paise: number) => currency.format(paise / 100);
+const formatters = new Map<string, Intl.NumberFormat>();
+export const currencySymbol = (currency = 'INR') =>
+  new Intl.NumberFormat('en', { style: 'currency', currency }).formatToParts(0)
+    .find(part => part.type === 'currency')?.value ?? currency;
+
+export const money = (paise: number, currency = 'INR') => {
+  let format = formatters.get(currency);
+  if (!format) {
+    format = new Intl.NumberFormat(currency === 'INR' ? 'en-IN' : 'en-US', {
+      style: 'currency', currency, minimumFractionDigits: 0, maximumFractionDigits: 2,
+    });
+    formatters.set(currency, format);
+  }
+  return format.format(paise / 100);
+};
+
+export const activeMembers = (group: Group) => group.members.filter(member => !member.removedAt);
+
+export function expensePayers(entry: Entry): Share[] {
+  if (entry.kind !== 'expense') return [];
+  return entry.payers?.length ? entry.payers : [{ memberId: entry.payerId, amount: entry.amount }];
+}
 
 export function parseMoney(text: string): number | null {
   const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(text.trim());
@@ -18,6 +38,30 @@ export function splitEqual(total: number, ids: string[]): Share[] {
   const base = Math.floor(total / ids.length);
   const remainder = total % ids.length;
   return [...ids].sort().map((memberId, i) => ({ memberId, amount: base + Number(i < remainder) }));
+}
+
+/** Split by integer weights (basis points for percentages or share units) with stable largest-remainder rounding. */
+export function splitWeighted(total: number, parts: { memberId: string; weight: number }[]): Share[] {
+  if (!parts.length || new Set(parts.map(part => part.memberId)).size !== parts.length ||
+      !amount.safeParse(total).success || parts.some(part => !Number.isSafeInteger(part.weight) || part.weight < 0) ||
+      parts.reduce((sum, part) => sum + part.weight, 0) <= 0) {
+    throw new Error('Check the split percentages or shares.');
+  }
+  const sum = parts.reduce((value, part) => value + BigInt(part.weight), 0n);
+  const totalBig = BigInt(total);
+  const allocated = [...parts].sort((a, b) => a.memberId.localeCompare(b.memberId)).map(part => {
+    const numerator = totalBig * BigInt(part.weight);
+    return { memberId: part.memberId, amount: Number(numerator / sum), remainder: numerator % sum };
+  });
+  let left = total - allocated.reduce((value, part) => value + part.amount, 0);
+  const priority = [...allocated].sort((a, b) =>
+    (a.remainder === b.remainder ? a.memberId.localeCompare(b.memberId) : a.remainder > b.remainder ? -1 : 1));
+  for (const part of priority) {
+    if (left <= 0) break;
+    part.amount += 1;
+    left -= 1;
+  }
+  return allocated.map(({ memberId, amount: value }) => ({ memberId, amount: value }));
 }
 
 export function checkShares(total: number, shares: Share[], members: Member[]) {
@@ -43,12 +87,12 @@ export function change(entry: Entry, id: string) {
   if (entry.kind === 'payment') return entry.from === id ? entry.amount : entry.to === id ? -entry.amount : 0;
   const fronted = entry.payerId === id
     ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
-  return (entry.payerId === id ? entry.amount : 0)
-    - (entry.shares.find(s => s.memberId === id)?.amount ?? 0) - fronted;
+  const paid = expensePayers(entry).reduce((sum, part) => sum + (part.memberId === id ? part.amount : 0), 0);
+  return paid - (entry.shares.find(s => s.memberId === id)?.amount ?? 0) - fronted;
 }
 
 export function positions(group: Group) {
-  return group.members.map(member => ({
+  return activeMembers(group).map(member => ({
     ...member,
     net: group.entries.reduce((sum, entry) => sum + change(entry, member.id), 0),
   }));

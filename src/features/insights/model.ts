@@ -12,7 +12,7 @@ type Month = {
   month: string; total: number; personal: number; shared: number; categories: Record<string, number>;
 };
 
-export function spendingByMonth(groups: Group[], personal: PersonalEntry[], lastMonth: string) {
+export function spendingByMonth(groups: Group[], personal: PersonalEntry[], lastMonth: string, currency = 'INR') {
   const months: Month[] = Array.from({ length: 6 }, (_, index) => ({
     month: shiftMonth(lastMonth, index - 5), total: 0, shared: 0, personal: 0, categories: {},
   }));
@@ -26,6 +26,7 @@ export function spendingByMonth(groups: Group[], personal: PersonalEntry[], last
     item.categories[label] = (item.categories[label] ?? 0) + amount;
   }
   for (const group of groups) {
+    if ((group.currency ?? 'INR') !== currency) continue;
     for (const entry of group.entries) {
       if (entry.kind !== 'expense' || entry.voided) continue;
       // Money fronted for others and repayments are never the viewer's consumption.
@@ -33,8 +34,10 @@ export function spendingByMonth(groups: Group[], personal: PersonalEntry[], last
       if (share) record(entry.date, entry.category, 'shared', share.amount);
     }
   }
-  for (const entry of personal) {
-    if (entry.direction === 'spent') record(entry.date, entry.category, 'personal', entry.amount);
+  if (currency === 'INR') {
+    for (const entry of personal) {
+      if (entry.direction === 'spent') record(entry.date, entry.category, 'personal', entry.amount);
+    }
   }
   return months;
 }

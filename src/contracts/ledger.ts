@@ -7,15 +7,27 @@ export const groupName = z.string().trim().min(1).max(60);
 export const amount = z.int().positive().max(99_999_999_999);
 export const themes = ['trip', 'home', 'food', 'other'] as const;
 export const categories = ['Food', 'Travel', 'Stay', 'Groceries', 'Bills', 'Other'] as const;
-const member = z.object({ id, name: personName });
+export const currencies = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD'] as const;
+export type Currency = (typeof currencies)[number];
+const currency = z.enum(currencies);
+const member = z.object({ id, name: personName, removedAt: z.iso.datetime().nullish() });
 const share = z.object({ memberId: id, amount: z.int().min(0).max(99_999_999_999) });
+const payerPart = z.object({ memberId: id, amount });
+const receiptItem = z.object({
+  name: z.string().trim().min(1).max(80), amount, memberIds: z.array(id).max(50).optional(),
+});
 // Someone outside the group who shares one expense only. The payer fronts their share.
 const guest = z.object({ id, name: personName, amount: z.int().min(0).max(99_999_999_999), paidAt: z.iso.datetime().nullish() });
 const base = z.object({ id, date: z.iso.date(), createdAt: z.iso.datetime(), creatorId: id, version: z.int().positive() });
 const expenseFields = z.object({
   description: z.string().trim().min(1).max(90), category: z.enum(categories),
-  amount, payerId: id, method: z.enum(['equal', 'exact']), shares: z.array(share).min(1).max(50),
+  amount, payerId: id, method: z.enum(['equal', 'exact', 'percent', 'share']),
+  shares: z.array(share).min(1).max(50),
+  // Optional multi-payer breakdown. Older entries only have payerId for the full total.
+  payers: z.array(payerPart).min(1).max(50).nullish(),
   guests: z.array(guest).max(10).nullish(),
+  // Optional receipt line items and item assignments. Amounts stay in group minor units.
+  items: z.array(receiptItem).max(60).nullish(),
   // Receipt metadata only; file bytes live outside the ledger snapshot.
   attachments: z.array(attachmentMetaSchema).max(MAX_ATTACHMENTS).nullish(),
 });
@@ -52,7 +64,7 @@ const entry = z.discriminatedUnion('kind', [
     settlementId: id.optional() }),
 ]);
 const group = z.object({
-  id, name: groupName, theme: z.enum(themes), currency: z.literal('INR'),
+  id, name: groupName, theme: z.enum(themes), currency: currency.default('INR'),
   viewerId: id, members: z.array(member).min(1).max(50), entries: z.array(entry),
   revision: z.int().nonnegative(), sample: z.boolean(),
   // Member slot, not an auth ID. Missing only on snapshots saved before routing.
@@ -69,8 +81,10 @@ export const ledgerSchema = z.object({ profile: personName, groups: z.array(grou
   personal: z.array(personalEntry).max(1000).default([]) });
 const targeted = z.object({ groupId: id, revision: z.int().nonnegative() });
 export const commandSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('createGroup'), name: groupName, theme: z.enum(themes), names: z.array(personName).max(49) }),
+  z.object({ type: z.literal('createGroup'), name: groupName, theme: z.enum(themes),
+    currency: currency.optional(), names: z.array(personName).max(49) }),
   targeted.extend({ type: z.literal('addMember'), name: personName }),
+  z.object({ type: z.literal('removeMember'), groupId: id, revision: z.int().nonnegative(), memberId: id }),
   targeted.extend({ type: z.literal('addExpense'), date: z.iso.date(), ...expenseFields.shape }),
   targeted.extend({ type: z.literal('reviseExpense'), id, version: z.int().positive(), date: z.iso.date(), ...expenseFields.shape }),
   targeted.extend({ type: z.literal('voidExpense'), id, version: z.int().positive(), reason }),
@@ -99,6 +113,8 @@ export type Guest = z.infer<typeof guest>;
 export type Payment = z.infer<typeof paymentFields>;
 export type SettlementMode = z.infer<typeof settlementMode>;
 export type PaymentEntry = Extract<Entry, { kind: 'payment' }>;
+export type ReceiptItem = z.infer<typeof receiptItem>;
+export type PayerPart = z.infer<typeof payerPart>;
 export type Command = z.infer<typeof commandSchema>;
 export type WriteRequest = z.infer<typeof requestSchema>;
 export type LedgerClient = {

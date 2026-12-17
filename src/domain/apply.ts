@@ -1,15 +1,17 @@
 import { MAX_ATTACHMENTS } from '../contracts/attachments';
-import type { Command, Entry, Expense, ExpenseAttachment, ExpenseRevision, Group, Guest, Ledger, PaymentEntry, PersonalEntry, Share } from '../contracts/ledger';
+import type { Command, Entry, Expense, ExpenseAttachment, ExpenseRevision, Group, Guest, Ledger, PayerPart, PaymentEntry, PersonalEntry, ReceiptItem, Share } from '../contracts/ledger';
 import { appendRevision, expenseRevisions, expenseValues } from './expense';
-import { allocateRemainder, checkShares, paymentLimit, splitEqual } from './money';
+import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, splitEqual } from './money';
 import { localDate } from './dates';
 
 /** Resolve member shares and one-off people together. The payer fronts the one-off total. */
 function resolveSplit(command: Extract<Command, { type: 'addExpense' | 'reviseExpense' }>, group: Group,
   previous: Guest[]): { shares: Share[]; guests: Guest[] } {
   const guests = command.guests ?? [];
+  const active = activeMembers(group);
   if (new Set(guests.map(person => person.id)).size !== guests.length ||
-      guests.some(person => group.members.some(member => member.id === person.id))) {
+      guests.some(person => active.some(member => member.id === person.id)) ||
+      guests.some(person => !person.name.trim() || !Number.isSafeInteger(person.amount) || person.amount < 0)) {
     throw new Error('Check the one-off people.');
   }
   let shares: Share[];
@@ -25,7 +27,7 @@ function resolveSplit(command: Extract<Command, { type: 'addExpense' | 'reviseEx
     shares = allocateRemainder(command.amount - fronted, command.shares, command.payerId);
     resolved = guests.map(person => ({ id: person.id, name: person.name, amount: person.amount }));
   }
-  checkShares(command.amount - resolved.reduce((sum, person) => sum + person.amount, 0), shares, group.members);
+  checkShares(command.amount - resolved.reduce((sum, person) => sum + person.amount, 0), shares, active);
   // Keep a payment tick only while that one-off person's amount is unchanged.
   return { shares, guests: resolved.map(person => ({ ...person,
     paidAt: previous.find(old => old.id === person.id && old.amount === person.amount)?.paidAt ?? null })) };
@@ -37,6 +39,36 @@ function normalizeAttachments(attachments: ExpenseAttachment[] | null | undefine
     throw new Error('Check the attachments.');
   }
   return attachments;
+}
+
+function normalizePayers(command: Extract<Command, { type: 'addExpense' | 'reviseExpense' }>, group: Group): PayerPart[] | null {
+  if (!command.payers?.length) return null;
+  const active = activeMembers(group);
+  const payers = command.payers;
+  if (new Set(payers.map(part => part.memberId)).size !== payers.length ||
+      payers.some(part => !active.some(member => member.id === part.memberId) ||
+        !Number.isSafeInteger(part.amount) || part.amount <= 0) ||
+      payers.reduce((sum, part) => sum + part.amount, 0) !== command.amount ||
+      !payers.some(part => part.memberId === command.payerId)) {
+    throw new Error('Check who paid and the paid amounts.');
+  }
+  return payers.length === 1 ? null : payers;
+}
+
+function normalizeItems(items: ReceiptItem[] | null | undefined, group: Group): ReceiptItem[] | null {
+  if (!items?.length) return null;
+  if (items.length > 60) throw new Error('Too many receipt items.');
+  const active = activeMembers(group);
+  const resolved = items.map(item => {
+    const name = item.name.trim();
+    if (!name || !Number.isSafeInteger(item.amount) || item.amount <= 0 ||
+        (item.memberIds ?? []).some(id => !active.some(member => member.id === id))) {
+      throw new Error('Check the receipt items.');
+    }
+    const memberIds = item.memberIds?.length ? [...new Set(item.memberIds)] : undefined;
+    return { name, amount: item.amount, ...(memberIds ? { memberIds } : {}) };
+  });
+  return resolved;
 }
 
 function addToGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string): Group {
@@ -53,7 +85,21 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
   }
   if (command.type === 'addMember') {
     if (group.members.length >= 50) throw new Error('This group already has 50 people.');
+    if (activeMembers(group).some(member => member.name.toLowerCase() === command.name.trim().toLowerCase())) {
+      throw new Error('Use a name not already in the group.');
+    }
     return { ...updated, members: [...group.members, { id, name: command.name }] };
+  }
+  if (command.type === 'removeMember') {
+    if (group.ownerId !== group.viewerId) throw new Error('Only the group creator can remove members.');
+    const member = group.members.find(candidate => candidate.id === command.memberId && !candidate.removedAt);
+    if (!member) throw new Error('This member is no longer in the group.');
+    if (member.id === group.ownerId) throw new Error('The group creator can’t be removed.');
+    const net = group.entries.reduce((sum, entry) => sum + change(entry, member.id), 0);
+    if (net !== 0) throw new Error('Settle this member’s balance before removing them.');
+    return { ...updated, members: group.members.map(candidate => candidate.id === member.id
+      ? { ...candidate, removedAt: new Date().toISOString() } : candidate),
+      issuedInvites: group.issuedInvites?.filter(invite => invite.memberId !== member.id) };
   }
   if (command.type === 'reviseExpense' || command.type === 'voidExpense') {
     const current = group.entries.find((entry): entry is Expense => entry.id === command.id && entry.kind === 'expense');
@@ -71,10 +117,13 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
         ? { ...entry, history: appendRevision(history, revision) } : candidate) };
     }
     const { description, amount, category, payerId, method, date } = command;
-    if (!group.members.some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
+    if (!activeMembers(group).some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
     const split = resolveSplit(command, group, current.guests ?? []);
+    const payers = normalizePayers(command, group);
+    const items = normalizeItems(command.items ?? current.items ?? null, group);
     const entry: Expense = { ...current, version, description, amount, category, payerId, method, date,
-      shares: split.shares, guests: split.guests,
+      shares: split.shares, ...(payers ? { payers } : { payers: null }), guests: split.guests,
+      ...(items ? { items } : { items: null }),
       attachments: normalizeAttachments(command.attachments ?? current.attachments ?? null) };
     const revision: ExpenseRevision = { ...expenseValues(entry), version, action: 'revised', actorId: group.viewerId, at };
     return { ...updated, entries: group.entries.map(candidate => candidate.id === current.id
@@ -109,15 +158,20 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
   let entry: Entry;
   if (command.type === 'addExpense') {
     const { description, amount, category, payerId, method, date } = command;
-    if (!group.members.some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
+    if (!activeMembers(group).some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
     const split = resolveSplit(command, group, []);
-    const values = { description, amount, category, payerId, method, date, shares: split.shares, guests: split.guests,
+    const payers = normalizePayers(command, group);
+    const items = normalizeItems(command.items, group);
+    const values = { description, amount, category, payerId, method, date, shares: split.shares,
+      ...(payers ? { payers } : {}), guests: split.guests, ...(items ? { items } : {}),
       attachments: normalizeAttachments(command.attachments) };
     entry = { ...base, kind: 'expense', ...values, voided: null,
       history: [{ ...values, version: 1, action: 'created', actorId: base.creatorId, at: base.createdAt }] };
   } else {
     const { from, to, amount } = command;
-    if (![from, to].includes(group.viewerId) || !Number.isSafeInteger(amount) || amount <= 0 ||
+    const active = activeMembers(group);
+    if (![from, to].includes(group.viewerId) || !active.some(m => m.id === from) || !active.some(m => m.id === to) ||
+        !Number.isSafeInteger(amount) || amount <= 0 ||
         amount > paymentLimit(group, from, to)) throw new Error('Check the payment direction and outstanding balances.');
     entry = { ...base, kind: 'payment', from, to, amount, date: localDate(),
       ...(group.settlement?.mode === 'leader' && { settlementId: group.settlement.id }) };
@@ -137,7 +191,7 @@ export function apply(ledger: Ledger, command: Command, operationId: string): Le
     case 'createGroup': {
       const members = [profile, ...command.names].map((name, i) => ({ id: `${operationId}-${i}`, name }));
       const group: Group = {
-        id: operationId, name: command.name, theme: command.theme, currency: 'INR', sample: false,
+        id: operationId, name: command.name, theme: command.theme, currency: command.currency ?? 'INR', sample: false,
         viewerId: members[0].id, ownerId: members[0].id, members, entries: [], revision: 0,
       };
       return { profile, groups: [group, ...groups], personal };

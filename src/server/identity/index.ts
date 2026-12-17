@@ -43,3 +43,20 @@ export async function currentAccount(token: string, active: (id: string, session
   if (verified.sub !== user.id || !await active(user.id, verified.session_id)) return null;
   return { id: user.id, displayName: displayName(user.user_metadata) };
 }
+
+/** Delete the provider identity only after the caller has removed its private rows. */
+export async function deleteAuthUser(id: string) {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key || !/^[a-zA-Z0-9-]{1,64}$/.test(id)) throw new LedgerError('unavailable');
+  try {
+    const response = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE', headers: { apikey: key, Authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(7000), cache: 'no-store',
+    });
+    if (!response.ok && response.status !== 404) throw new LedgerError('unavailable');
+  } catch (error) {
+    if (error instanceof LedgerError) throw error;
+    throw new LedgerError('unavailable');
+  }
+}

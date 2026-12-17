@@ -9,7 +9,7 @@ export function VoidExpense({ group, expense, save }: { group: Group; expense: E
     type: 'voidExpense', groupId: group.id, revision: group.revision,
     id: expense.id, version: expense.version, reason,
   })}>
-    <p>Void <strong>{expense.description}</strong> ({money(expense.amount)})? It stops affecting balances and suggested payments.</p>
+    <p>Void <strong>{expense.description}</strong> ({money(expense.amount, group.currency)})? It stops affecting balances and suggested payments.</p>
     <label>Reason<input required maxLength={200} placeholder="Why is this bill wrong?" value={reason} onChange={e => setReason(e.target.value)}/></label>
     <p className="hint">The expense and its history stay visible, and a void can’t be undone.</p>
   </Form>;

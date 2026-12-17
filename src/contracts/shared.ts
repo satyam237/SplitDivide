@@ -14,11 +14,12 @@ export interface SharedStore {
   claim(account: Account, token: string): Promise<Ledger>;
   putAttachment(account: Account, groupId: string, file: NewAttachment): Promise<AttachmentMeta>;
   getAttachment(account: Account, id: string): Promise<StoredAttachment>;
+  deleteAccount(account: Account): Promise<void>;
 }
 
 /** Translate these codes into safe API responses. Never return internal errors or raw database messages. */
 export class LedgerError extends Error {
-  constructor(public readonly code: 'forbidden' | 'conflict' | 'invalid' | 'unavailable' | 'disabled') {
+  constructor(public readonly code: 'forbidden' | 'conflict' | 'invalid' | 'unavailable' | 'disabled' | 'shared') {
     super(code);
   }
 }

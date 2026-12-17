@@ -2,8 +2,9 @@ import { requestSchema } from '../../contracts/ledger';
 import { LedgerError, type Account, type SharedStore } from '../../contracts/shared';
 import { inviteRequest } from '../../contracts/sync';
 import { socialRequestSchema, type SocialRequest, type SocialResponse } from '../../contracts/messaging';
+import { scheduleRequestSchema, type ScheduleRequest, type ScheduleState } from '../../contracts/schedule';
 
-const statuses = { forbidden: 403, conflict: 409, invalid: 400, unavailable: 503, disabled: 503 } as const;
+const statuses = { forbidden: 403, conflict: 409, invalid: 400, unavailable: 503, disabled: 503, shared: 409 } as const;
 const ack = { ok: true };
 
 export type SyncDeps = {
@@ -53,7 +54,7 @@ export async function authenticateSync(deps: Pick<SyncDeps, 'enabled' | 'authent
   const host = request.headers.get('host') ?? url.host;
   const expectedOrigin = /^[\w.:[\]-]+$/.test(host) ? new URL(`${url.protocol}//${host}`).origin : null;
   if (!expectedOrigin || (site && site !== 'same-origin') || (origin && origin !== expectedOrigin) ||
-      (request.method === 'POST' && !origin)) return syncResponse({ code: 'forbidden' }, 403);
+      (request.method !== 'GET' && !origin)) return syncResponse({ code: 'forbidden' }, 403);
   const token = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!token || token.length > 8192) return syncResponse({ code: 'unauthorized' }, 401);
   const account = await deps.authenticate(token);
@@ -75,6 +76,44 @@ export function createSocialHandler(deps: Pick<SyncDeps, 'enabled' | 'authentica
       const input = socialRequestSchema.safeParse(await jsonBody(request, 204_800));
       if (!input.success) throw new LedgerError('invalid');
       return syncResponse(await deps.social(account, input.data));
+    } catch (error) {
+      const code = error instanceof LedgerError ? error.code : 'unavailable';
+      return syncResponse({ code }, statuses[code]);
+    }
+  };
+}
+
+export function createScheduleHandler(deps: Pick<SyncDeps, 'enabled' | 'authenticate'> & {
+  schedule: {
+    read: (account: Account) => Promise<ScheduleState>;
+    write: (account: Account, input: ScheduleRequest) => Promise<ScheduleState>;
+  };
+}) {
+  return async (request: Request) => {
+    try {
+      const account = await authenticateSync(deps, request);
+      if (account instanceof Response) return account;
+      if (request.method === 'GET') return syncResponse(await deps.schedule.read(account));
+      if (request.method !== 'POST') throw new LedgerError('invalid');
+      const input = scheduleRequestSchema.safeParse(await jsonBody(request));
+      if (!input.success) throw new LedgerError('invalid');
+      return syncResponse(await deps.schedule.write(account, input.data));
+    } catch (error) {
+      const code = error instanceof LedgerError ? error.code : 'unavailable';
+      return syncResponse({ code }, statuses[code]);
+    }
+  };
+}
+
+export function createAccountHandler(deps: SyncDeps & { deleteAuth: (id: string) => Promise<void> }) {
+  return async (request: Request) => {
+    try {
+      const account = await authenticateSync(deps, request);
+      if (account instanceof Response) return account;
+      if (request.method !== 'DELETE') throw new LedgerError('invalid');
+      await deps.store().deleteAccount(account);
+      await deps.deleteAuth(account.id);
+      return syncResponse(ack);
     } catch (error) {
       const code = error instanceof LedgerError ? error.code : 'unavailable';
       return syncResponse({ code }, statuses[code]);

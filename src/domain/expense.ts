@@ -1,8 +1,10 @@
 import type { Expense, ExpenseRevision } from '../contracts/ledger';
 
 export function expenseValues(expense: Expense) {
-  const { description, category, amount, date, payerId, method, shares, guests, attachments } = expense;
-  return { description, category, amount, date, payerId, method, shares, guests: guests ?? null,
+  const { description, category, amount, date, payerId, method, shares, payers, guests, items, attachments } = expense;
+  return { description, category, amount, date, payerId, method, shares,
+    ...(payers?.length ? { payers } : {}),
+    guests: guests ?? null, ...(items?.length ? { items } : {}),
     attachments: attachments ?? null };
 }
 

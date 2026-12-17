@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Entry, Group, Member } from '../../contracts/ledger';
 import { dateLabel } from '../../domain/dates';
-import { change, money, positions } from '../../domain/money';
+import { change, expensePayers, money, positions } from '../../domain/money';
 import { Avatar, Sheet, who } from '../../ui/elements';
 import styles from './explanation.module.css';
 
-function signedMoney(amount: number) {
-  return `${amount > 0 ? '+' : ''}${money(amount)}`;
+function signedMoney(amount: number, currency: string) {
+  return `${amount > 0 ? '+' : ''}${money(amount, currency)}`;
 }
 
 function tone(amount: number) {
@@ -36,7 +36,7 @@ export function MemberBalances({ group }: { group: Group }) {
       <Avatar name={member.name}/><strong className="row-content">{who(group, member.id)}</strong>
       <span className={`balance ${tone(member.net) ?? ''}`}>
         <small>{member.net > 0 ? 'Gets back' : member.net < 0 ? 'Owes' : 'Settled up'}</small>
-        {member.net !== 0 && <strong>{money(Math.abs(member.net))}</strong>}
+        {member.net !== 0 && <strong>{money(Math.abs(member.net), group.currency)}</strong>}
       </span>
       <ChevronRight className={styles.chevron} aria-hidden="true" size={17}/>
     </button>)}</div>
@@ -62,16 +62,19 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
         detail: `${who(group, entry.from)} → ${who(group, entry.to)}${entry.voided ? ' · Voided' : ''}`,
         impact: change(entry, id) });
     } else {
-      const isPayer = entry.payerId === id;
+      const payers = expensePayers(entry);
+      const paidPart = payers.find(part => part.memberId === id)?.amount ?? 0;
+      const isPayer = paidPart > 0;
       const allocation = entry.shares.find(s => s.memberId === id);
-      const fronted = isPayer ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
+      const fronted = entry.payerId === id ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
       if (!isPayer && !allocation) continue;
-      if (!entry.voided && isPayer) paid += entry.amount;
+      if (!entry.voided && isPayer) paid += paidPart;
       const allocated = allocation?.amount ?? 0;
       if (!entry.voided) share += allocated + fronted;
-      const payer = isPayer ? `Paid ${money(entry.amount)}` : `Paid by ${who(group, entry.payerId)}`;
+      const payer = isPayer ? `Paid ${money(paidPart, group.currency)}`
+        : `Paid by ${payers.map(part => who(group, part.memberId)).join(' and ')}`;
       lines.push({ entry, title: entry.description,
-        detail: `${payer} · Share ${money(allocated)}${fronted ? ` · one-off ${money(fronted)}` : ''}${entry.voided ? ' · Voided' : ''}`,
+        detail: `${payer} · Share ${money(allocated, group.currency)}${fronted ? ` · one-off ${money(fronted, group.currency)}` : ''}${entry.voided ? ' · Voided' : ''}`,
         impact: change(entry, id) });
     }
   }
@@ -83,8 +86,8 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
 
   return <div className={`sheet-body ${styles.content}`} role="region" aria-label="Balance breakdown" tabIndex={0}>
     <dl className={`panel ${styles.totals}`}>
-      {totals.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
-      <div className={styles.net}><dt>Net</dt><dd className={tone(net)}>{signedMoney(net)}</dd></div>
+      {totals.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{money(value, group.currency)}</dd></div>)}
+      <div className={styles.net}><dt>Net</dt><dd className={tone(net)}>{signedMoney(net, group.currency)}</dd></div>
     </dl>
     <p className="hint">Net is paid minus share, plus payments sent, minus payments received. A positive net means the member gets money back; a negative net means they owe.</p>
     <div>
@@ -94,7 +97,7 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
           <span className="row-content"><strong>{title}</strong><small>{detail}</small>
             <time dateTime={entry.date}>{dateLabel(entry.date)}</time>
           </span>
-          <strong className={`${styles.impact} ${tone(impact) ?? ''}`}>{signedMoney(impact)}</strong>
+          <strong className={`${styles.impact} ${tone(impact) ?? ''}`}>{signedMoney(impact, group.currency)}</strong>
         </li>
       )}</ul> : <p className={`subtle ${styles.history}`}>No expenses or payments for this member yet.</p>}
     </div>

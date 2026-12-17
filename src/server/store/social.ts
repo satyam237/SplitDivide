@@ -33,7 +33,7 @@ async function directory(tx: Connection, accountId: string, self: Profile): Prom
     FROM splitdvide_private.members mine
     JOIN splitdvide_private.members other ON other.group_id = mine.group_id AND other.account_id <> mine.account_id
     JOIN splitdvide_private.social_profiles p ON p.account_id = other.account_id
-    WHERE mine.account_id = $1
+    WHERE mine.account_id = $1 AND mine.removed_at IS NULL AND other.removed_at IS NULL
     GROUP BY p.id ORDER BY p.id
   `, [accountId]);
   return {
@@ -78,7 +78,8 @@ async function participants(tx: Connection, accountId: string, selfId: string, p
     SELECT 1 FROM splitdvide_private.members mine
     JOIN splitdvide_private.members other ON mine.group_id = other.group_id AND other.account_id <> mine.account_id
     JOIN splitdvide_private.social_profiles peer ON peer.account_id = other.account_id
-    WHERE mine.account_id = $1 AND peer.id = $2 LIMIT 1 FOR SHARE OF mine, other
+    WHERE mine.account_id = $1 AND mine.removed_at IS NULL AND other.removed_at IS NULL AND peer.id = $2
+    LIMIT 1 FOR SHARE OF mine, other
   `, [accountId, peerId]);
   if (!allowed.length) throw new LedgerError('forbidden');
   // Stable lock order avoids A -> B and B -> A deadlocks. Device registration

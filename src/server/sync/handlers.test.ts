@@ -19,6 +19,7 @@ function setup() {
     putAttachment: vi.fn(async () => ({ id: 'file-1', name: 'bill.png', type: 'image/png' as const, size: 8 })),
     getAttachment: vi.fn(async () => ({ meta: { id: 'file-1', name: 'bill.png', type: 'image/png' as const, size: 8 },
       bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) })),
+    deleteAccount: vi.fn(async () => {}),
   };
   const enabled = vi.fn(() => true);
   const deps = { authenticate, store: () => store, enabled };

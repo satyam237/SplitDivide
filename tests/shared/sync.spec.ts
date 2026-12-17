@@ -5,7 +5,8 @@ import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
 import type { Account } from '../../src/contracts/shared';
 import { accountTopic, ledgerHint } from '../../src/contracts/sync';
 import { createSharedStore, type Connection } from '../../src/server/store/store';
-import { createSocialHandler, createSyncHandler } from '../../src/server/sync/handlers';
+import { createScheduleHandler, createSocialHandler, createSyncHandler } from '../../src/server/sync/handlers';
+import { createScheduleStore } from '../../src/server/store/schedule';
 import { createSocialStore } from '../../src/server/store/social';
 
 const provider = 'https://splitdvide.example.test';
@@ -43,6 +44,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
     const ledger = createSyncHandler(deps, 'ledger');
     const invites = createSyncHandler(deps, 'invites');
     const social = createSocialHandler({ ...deps, social: createSocialStore(database) });
+    const schedule = createScheduleHandler({ ...deps, schedule: createScheduleStore(database) });
     const packets: string[] = [];
     let dropMessage = true;
     const channels = new Map<WebSocketRoute, { topic: string; join: string; device: number }>();
@@ -107,9 +109,10 @@ test('private hints converge across devices and accounts; stale, rejected and di
         const incoming = route.request();
         const method = incoming.method();
         const path = new URL(incoming.url()).pathname;
-        const handler = path.endsWith('/ledger') ? ledger : path.endsWith('/social') ? social : invites;
+        const handler = path.endsWith('/ledger') ? ledger : path.endsWith('/social') ? social
+          : path.endsWith('/schedule') ? schedule : invites;
         const body = incoming.postData() ?? undefined;
-        if (method === 'GET') {
+        if (method === 'GET' && path.endsWith('/ledger')) {
           reads[device]++;
           if (device === 3 && failOutsiderRefresh) {
             failOutsiderRefresh = false;
@@ -125,7 +128,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
           }
         }
         if (method === 'POST' && handler !== social) await fanout();
-        if (device === 1 && method === 'GET' && delayedRead) {
+        if (device === 1 && method === 'GET' && path.endsWith('/ledger') && delayedRead) {
           const hold = delayedRead;
           delayedRead = undefined;
           hold.arrived.resolve();

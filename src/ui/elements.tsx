@@ -59,7 +59,7 @@ export function Balance({ group }: { group: Group }) {
     return <span className="balance"><small>{group.viewerId === group.ownerId ? 'Leading settlement' : 'You’re even'}</small></span>;
   }
   return <span className={`balance ${net > 0 ? 'credit' : net < 0 ? 'debit' : ''}`}>
-    <small>{balanceText(net)}</small>{net !== 0 && <strong>{money(Math.abs(net))}</strong>}
+    <small>{balanceText(net)}</small>{net !== 0 && <strong>{money(Math.abs(net), group.currency)}</strong>}
   </span>;
 }
 export function who(group: Group, id: string) {

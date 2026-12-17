@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { Plus, ReceiptIndianRupee } from 'lucide-react';
+import { Download, Plus, ReceiptIndianRupee } from 'lucide-react';
+import type { SharedClient } from '../../client/shared';
 import type { Expense, Group, PersonalEntry, Save } from '../../contracts/ledger';
+import { personalCsv } from '../../domain/csv';
 import { dateLabel } from '../../domain/dates';
 import { money } from '../../domain/money';
 import { Avatar } from '../../ui/elements';
@@ -15,9 +17,10 @@ const outstanding = (list: PersonalEntry[]) => list.filter(entry => !entry.settl
 const byDate = (list: PersonalEntry[]) => [...list]
   .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 
-export function PersonalLedger({ personal, add, inspect, groups = [], accountId, repeat }: {
+export function PersonalLedger({ personal, add, inspect, groups = [], accountId, repeat, client }: {
   personal: PersonalEntry[]; add: (direction: PersonalEntry['direction']) => void; inspect: (entry: PersonalEntry) => void;
-  groups?: Group[]; accountId?: string; repeat?: (group: Group, expense: Expense, onPosted?: () => void) => void;
+  groups?: Group[]; accountId?: string; client?: SharedClient;
+  repeat?: (group: Group, expense: Expense, onPosted?: () => void) => void;
 }) {
   const [filters, setFilters] = useState(emptyFilters);
   const allExpenses = byDate(personal.filter(entry => entry.direction === 'spent'));
@@ -27,6 +30,12 @@ export function PersonalLedger({ personal, add, inspect, groups = [], accountId,
   const open = (list: PersonalEntry[]) => list.filter(entry => !entry.settledAt).length;
   const people = [...new Set(personal.flatMap(entry => entry.person ? [entry.person] : []))];
   const visible = filterPersonal(personal, filters);
+  function exportCsv() {
+    const url = URL.createObjectURL(new Blob([personalCsv(visible)], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = 'splitdvide-personal.csv'; link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  }
   const expenses = byDate(visible.filter(entry => entry.direction === 'spent'));
   const lent = byDate(visible.filter(entry => entry.direction === 'lent'));
   const owed = byDate(visible.filter(entry => entry.direction === 'owed'));
@@ -40,8 +49,9 @@ export function PersonalLedger({ personal, add, inspect, groups = [], accountId,
         <span>{open(allOwed) ? `${open(allOwed)} open` : 'Nothing pending'}</span></div>
     </section>
     <button className="primary wide personal-add" onClick={() => add('spent')}><Plus/>Add record</button>
-    {repeat && <Schedule groups={groups} personal={personal} accountId={accountId} repeat={repeat} inspect={inspect}/>}
+    {repeat && <Schedule groups={groups} personal={personal} accountId={accountId} client={client} repeat={repeat} inspect={inspect}/>}
     <SearchFilters people={people} value={filters} change={setFilters} count={visible.length}/>
+    <div className="actions"><button type="button" className="text-action" onClick={exportCsv}><Download size={17}/>Export CSV</button></div>
     {isFiltering(filters) && !visible.length ? <p className="empty">No matching personal records.</p> : <>
       <Section title="Personal expenses" note="Only you" entries={expenses} empty="No personal expenses yet."
         add={() => add('spent')} inspect={inspect}/>

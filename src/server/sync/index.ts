@@ -1,7 +1,7 @@
 import 'server-only';
-import { currentAccount } from '../identity';
-import { activeSession, getSharedStore, getSocialStore } from '../store';
-import { createSocialHandler, createSyncHandler } from './handlers';
+import { currentAccount, deleteAuthUser } from '../identity';
+import { activeSession, getScheduleStore, getSharedStore, getSocialStore } from '../store';
+import { createAccountHandler, createScheduleHandler, createSocialHandler, createSyncHandler } from './handlers';
 import { createAttachmentsHandler } from './attachments';
 import { sharedEnabled } from './config';
 
@@ -16,4 +16,12 @@ export const invitesRoute = createSyncHandler(dependencies, 'invites');
 export const attachmentsRoute = createAttachmentsHandler(dependencies);
 export const socialRoute = createSocialHandler({
   ...dependencies, social: (account, input) => getSocialStore()(account, input),
+});
+export const accountRoute = createAccountHandler({ ...dependencies, deleteAuth: deleteAuthUser });
+export const scheduleRoute = createScheduleHandler({
+  ...dependencies,
+  schedule: {
+    read: account => getScheduleStore().read(account),
+    write: (account, input) => getScheduleStore().write(account, input),
+  },
 });

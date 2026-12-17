@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { Session, SupabaseClient } from '@supabase/supabase-js';
 import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { clearOffline } from '../../client/offline';
 import { createSharedClient, type SharedClient } from '../../client/shared';
 import { Logo } from '../../ui/elements';
 import { hasVerifiedIdentity } from '../../contracts/identity';
@@ -30,6 +31,7 @@ export function SharedWorkspace({ Workspace }: {
     if (!previous) return;
     previous.token = null;
     previous.cache.clear();
+    void clearOffline(previous.client.accountId);
   }
 
   useEffect(() => {

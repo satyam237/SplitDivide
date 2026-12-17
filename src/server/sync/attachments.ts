@@ -2,7 +2,7 @@ import { MAX_ATTACHMENT_BYTES, sanitizeAttachmentName, sniffAttachmentType } fro
 import { LedgerError } from '../../contracts/shared';
 import { authenticateSync, syncResponse, type SyncDeps } from './handlers';
 
-const statuses = { forbidden: 403, conflict: 409, invalid: 400, unavailable: 503, disabled: 503 } as const;
+const statuses = { forbidden: 403, conflict: 409, invalid: 400, unavailable: 503, disabled: 503, shared: 409 } as const;
 
 export function createAttachmentsHandler(deps: SyncDeps) {
   return async (request: Request) => {

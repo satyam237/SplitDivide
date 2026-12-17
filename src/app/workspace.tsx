@@ -28,7 +28,7 @@ import { GroupList, Summary } from '../features/home/overview';
 import { PersonalForm, DeleteRecord } from '../features/personal/form';
 import { PersonalLedger, RecordDetail } from '../features/personal/ledger';
 import { ScheduleAlerts } from '../features/schedule';
-import { Avatar, Logo, Sheet, warmSheet } from '../ui/elements';
+import { Avatar, Logo, Sheet, warmSheet, who } from '../ui/elements';
 import { Form } from '../ui/form';
 
 // The dashboard and group list don't need profile storage or the chat client.
@@ -49,6 +49,8 @@ const views = [...pages, { id: 'you', label: 'You', icon: CircleUserRound, href:
 
 type Modal = { kind: 'New group' | 'Account' | 'Remove sample groups' }
   | { kind: 'Add member'; group: Group }
+  | { kind: 'Remove member'; group: Group; memberId: string }
+  | { kind: 'Delete account' }
   | { kind: 'Group invite'; group: Group; memberId: string }
   | { kind: 'Add expense'; group: Group; repeat?: Expense; onPosted?: () => void }
   | { kind: 'Edit expense'; group: Group; expense: Expense }
@@ -86,7 +88,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
 }) {
   const params = useSearchParams();
   const router = useRouter();
-  const { query, save, saving, refresh, syncStatus } = useLedger(id => router.push(`/?group=${id}`), shared, provider);
+  const { query, save, saving, refresh, syncStatus, offline, pending, queueError, flushQueue } = useLedger(
+    id => router.push(`/?group=${id}`), shared, provider);
   const [requestedModal, open] = useState<Modal | null>(null);
   const token = useInviteLink();
   useEffect(() => {
@@ -136,14 +139,22 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
 
   const addLabel = page.id === 'personal' ? 'Add record' : groups.length ? 'Add expense' : 'New group';
   return <Frame view={page.id} profile={profile} add={personalUnavailable ? undefined : add} addLabel={addLabel} shared={!!shared}>
-    <ScheduleAlerts groups={groups} personal={query.data.personal} accountId={shared?.accountId}/>
-    {shared && (query.isError || syncStatus === 'failed') && <div className="notice" role="status">
-      {query.isError ? 'Couldn’t refresh. Showing the last confirmed ledger.' : 'Live updates disconnected. Checking for changes until reconnected.'}
-      <button className="text-action" onClick={refresh}>Refresh now</button>
+    <ScheduleAlerts groups={groups} personal={query.data.personal} accountId={shared?.accountId} client={shared}/>
+    {shared && (query.isError || syncStatus === 'failed' || offline || pending > 0 || queueError) && <div className="notice" role="status">
+      {query.isError ? 'Couldn’t refresh. Showing the last confirmed ledger.'
+        : offline ? 'Offline. Showing the last confirmed ledger.' : null}
+      {syncStatus === 'failed' && !offline && <span> Live updates disconnected. Checking for changes until reconnected.</span>}
+      {pending > 0 && <span> {pending} queued {pending === 1 ? 'change is' : 'changes are'} saved on this device and will sync when you reconnect.</span>}
+      {queueError && <span role="alert"> {queueError}</span>}
+      {offline && query.isFetching && <span> Reconnecting…</span>}
+      <button className="text-action" onClick={() => { void flushQueue(); refresh(); }}>
+        {offline || pending > 0 ? 'Sync now' : 'Refresh now'}
+      </button>
     </div>}
     {group ? <GroupDetail group={group} tab={tab === 'balances' || tab === 'members' ? tab : 'expenses'}
       addMember={() => open({ kind: 'Add member', group })} addExpense={add} inspect={inspect}
       manageInvite={shared ? memberId => open({ kind: 'Group invite', group, memberId }) : undefined}
+      removeMember={member => open({ kind: 'Remove member', group, memberId: member })}
       changeRoute={() => open({ kind: 'Change settlement route', group })}
       pay={payment => open({ kind: 'Record payment', group, payment })}/> : shared && params.has('group') ?
       <section className="notice"><h1>Group unavailable</h1><p>This group doesn’t exist or isn’t shared with this account.</p>
@@ -165,7 +176,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
         <h2><MonitorSmartphone size={21}/> {shared ? 'Shared groups' : 'Local preview'}</h2>
         {shared ? <><p>Your groups sync to signed-in devices. Only linked members can see a shared group.</p>
           {hasEmail && <PasswordSettings/>}
-          <button className="secondary" onClick={() => void logOut?.()}>Sign out</button></> : <>
+          <button className="secondary" onClick={() => void logOut?.()}>Sign out</button>
+          <button className="secondary danger" onClick={() => open({ kind: 'Delete account' })}>Delete account</button></> : <>
           <p>Changes stay in this browser. There’s no sign-in or sharing yet. Clearing site data will erase your changes.</p>
           {groups.some(g => g.sample) && <button className="secondary" onClick={() => open({ kind: 'Remove sample groups' })}>Remove sample groups</button>}
         </>}
@@ -177,6 +189,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
         </button>
       </section> : page.id === 'personal' ? <PersonalLedger personal={query.data.personal} add={addRecord}
         inspect={entry => open({ kind: 'Record details', entry })} groups={groups} accountId={shared?.accountId}
+        client={shared}
         repeat={(group, expense, onPosted) => open({ kind: 'Add expense', group, repeat: expense, onPosted })}/> : !groups.length ? <section className="notice"><h2>Who are you splitting with?</h2>
         <p>Create a group for your trip, home or next dinner.</p><button className="primary" onClick={create}><Plus/>Create your first group</button></section> : <>
         {page.id === 'home' && <>
@@ -210,9 +223,23 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       clearInviteLink(); open(null); refresh(); router.replace('/?view=groups');
     }}/>}
     {modal && !(shared && token) && <Sheet key={modal.kind} title={modal.kind} busy={saving} close={() => open(null)}>
-      {modal.kind === 'New group' && <NewGroup profile={profile} save={submit}/>}
+      {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} shared={!!shared}/>}
       {modal.kind === 'Account' && <AccountSettings client={shared?.social} profile={profile} save={save} onDone={() => open(null)}/>}
       {modal.kind === 'Add member' && modalGroup && <NewMember group={modalGroup} save={submit}/>}
+      {modal.kind === 'Remove member' && modalGroup && <Form label="Remove member" submit={() => submit({
+        type: 'removeMember', groupId: modalGroup.id, revision: modalGroup.revision, memberId: modal.memberId,
+      })}>
+        <p>Remove {who(modalGroup, modal.memberId)} from {modalGroup.name}? Their past entries stay in the history.</p>
+        <p className="hint">A member with a nonzero balance must be settled first. Their invite link is revoked.</p>
+      </Form>}
+      {modal.kind === 'Delete account' && shared && <Form label="Delete account" submit={async () => {
+        await shared.deleteAccount();
+        open(null);
+        await logOut?.();
+      }}>
+        <p>Delete your account and all private data stored for it? This removes your personal records, solo groups, profile and chat data. It can’t be undone.</p>
+        <p className="hint">Leave any group shared with other people and settle open balances before deleting your account.</p>
+      </Form>}
       {modal.kind === 'Group invite' && shared && modalGroup?.inviteSlots?.includes(modal.memberId) &&
         <ManageInvite group={modalGroup} memberId={modal.memberId} client={shared} refresh={refresh}/>}
       {modal.kind === 'Group invite' && !modalGroup?.inviteSlots?.includes(modal.memberId) && <p className="p-4">This slot is no longer available.</p>}
