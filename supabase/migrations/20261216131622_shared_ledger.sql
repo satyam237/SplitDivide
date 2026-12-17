@@ -1,5 +1,3 @@
-BEGIN;
-
 CREATE SCHEMA splitdvide_private;
 REVOKE ALL ON SCHEMA splitdvide_private FROM PUBLIC;
 
@@ -61,5 +59,3 @@ CREATE TABLE splitdvide_private.invites (
 );
 
 REVOKE ALL ON ALL TABLES IN SCHEMA splitdvide_private FROM PUBLIC;
-
-COMMIT;

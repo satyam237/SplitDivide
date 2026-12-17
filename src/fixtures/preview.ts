@@ -17,12 +17,13 @@ function sample(id: string, name: string, theme: Group['theme'], people: string[
       shares: splitEqual(rupees * 100, members.map(m => m.id)),
     };
   });
-  return { id, name, theme, currency: 'INR', sample: true, members, viewerId: members[0].id, entries, revision: entries.length };
+  return { id, name, theme, currency: 'INR', sample: true, members, viewerId: members[0].id, ownerId: members[0].id, entries, revision: entries.length };
 }
 
 export function preview(): Ledger {
   return {
     profile: 'Satyam',
+    personal: [],
     groups: [
       sample('goa', 'Goa getaway', 'trip', ['Rahul', 'Priya'], [
         ['Airport cab', 'Travel', 1500, 2, 1], ['Beachside lunch', 'Food', 1500, 1, 2], ['Hotel stay', 'Stay', 3000, 0, 3],

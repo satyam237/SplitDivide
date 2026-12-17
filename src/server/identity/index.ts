@@ -1,8 +1,9 @@
 import 'server-only';
 
-import { createServerClient } from '@supabase/ssr';
-import { cookies } from 'next/headers';
-import type { Account } from '../../contracts/shared';
+import { createClient } from '@supabase/supabase-js';
+import { z } from 'zod';
+import { LedgerError, type Account } from '../../contracts/shared';
+import { hasVerifiedIdentity } from '../../contracts/identity';
 
 function displayName(metadata: Record<string, unknown> | undefined): string {
   for (const value of [metadata?.display_name, metadata?.full_name, metadata?.name]) {
@@ -10,37 +11,35 @@ function displayName(metadata: Record<string, unknown> | undefined): string {
     const normalized = value.normalize('NFKC').replace(/\s+/gu, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
     // Treat profile metadata as untrusted text; never derive a label from the email.
     if (!/^[\p{L}\p{M}\p{N} .,'’·-]+$/u.test(normalized) || !/[\p{L}\p{N}]/u.test(normalized)) continue;
-    return Array.from(normalized).slice(0, 60).join('').trimEnd();
+    return normalized.slice(0, 36).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
   }
   return 'Member';
 }
 
-/** Resolve the current request's account. Only the verified provider ID may authorize writes or reads. */
-export async function currentAccount(): Promise<Account | null> {
+const claims = z.object({ sub: z.uuid(), session_id: z.uuid() });
+
+/** Verify the exact bearer token with Auth, then check that its session has not been revoked. */
+export async function currentAccount(token: string, active: (id: string, session: string) => Promise<boolean>): Promise<Account | null> {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
   if (!url || !key?.startsWith('sb_publishable_')) return null;
 
-  try {
-    const jar = await cookies();
-    const client = createServerClient(url, key, {
-      cookies: {
-        getAll: () => jar.getAll(),
-        setAll(values) {
-          try {
-            for (const { name, value, options } of values) jar.set(name, value, options);
-          } catch {
-            // Server Components cannot write cookies. The shared-mode proxy must persist refreshes.
-          }
-        },
-      },
-    });
-    const { data, error } = await client.auth.getUser();
-    const user = data?.user;
-    if (error || !user?.id || user.is_anonymous || !user.email || !user.email_confirmed_at) return null;
-    return { id: user.id, displayName: displayName(user.user_metadata) };
-  } catch {
-    // Invalid cookies, misconfiguration and provider outages must fail closed without exposing details.
-    return null;
+  const client = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store', signal: AbortSignal.timeout(7000) }) },
+  });
+  const { data, error } = await client.auth.getUser(token);
+  if (error) {
+    if (error.status && error.status >= 400 && error.status < 500 && error.status !== 429) return null;
+    throw new LedgerError('unavailable');
   }
+  const user = data?.user;
+  if (!user || !hasVerifiedIdentity(user)) return null;
+  // getUser(token) validates this same JWT at the provider. Never accept client-supplied decoded claims.
+  let verified: z.infer<typeof claims>;
+  try {
+    verified = claims.parse(JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')));
+  } catch { return null; }
+  if (verified.sub !== user.id || !await active(user.id, verified.session_id)) return null;
+  return { id: user.id, displayName: displayName(user.user_metadata) };
 }

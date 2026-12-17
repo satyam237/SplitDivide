@@ -1,0 +1,359 @@
+import { randomUUID } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
+import { PGlite } from '@electric-sql/pglite';
+import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
+import type { Account } from '../../src/contracts/shared';
+import { accountTopic, ledgerHint } from '../../src/contracts/sync';
+import { createSharedStore, type Connection } from '../../src/server/store/store';
+import { createSocialHandler, createSyncHandler } from '../../src/server/sync/handlers';
+import { createSocialStore } from '../../src/server/store/social';
+
+const provider = 'https://splitdvide.example.test';
+const people = {
+  'owner@example.test': { id: randomUUID(), displayName: 'Satyam' },
+  'guest@example.test': { id: randomUUID(), displayName: 'Rahul' },
+  'outsider@example.test': { id: randomUUID(), displayName: 'Outsider' },
+};
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('private hints converge across devices and accounts; stale, rejected and disconnected reads are safe', async ({ browser, baseURL, request }) => {
+  test.setTimeout(90_000);
+  const db = await PGlite.create();
+  const contexts = await Promise.all(Array.from({ length: 4 }, () => browser.newContext({ baseURL })));
+  try {
+    await db.exec(await readFile('db/test_supabase_fixture.sql', 'utf8'));
+    const files = await readdir('supabase/migrations');
+    for (const file of files.filter(name => name.endsWith('.sql')).sort())
+      await db.exec(await readFile(`supabase/migrations/${file}`, 'utf8'));
+    const connection = (client: Pick<PGlite, 'query'>): Connection => ({
+      query: async <Row extends object>(sql: string, params?: Parameters<Connection['query']>[1]) =>
+        (await client.query<Row>(sql, params)).rows,
+    });
+    const database: import('../../src/server/store/store').Database = {
+      ...connection(db), transaction: fn => db.transaction(tx => fn(connection(tx))),
+    };
+    const store = createSharedStore(database);
+    const tokens = new Map<string, Account>();
+    const deps = { enabled: () => true, authenticate: async (token: string) => tokens.get(token) ?? null, store: () => store };
+    const ledger = createSyncHandler(deps, 'ledger');
+    const invites = createSyncHandler(deps, 'invites');
+    const social = createSocialHandler({ ...deps, social: createSocialStore(database) });
+    const packets: string[] = [];
+    let dropMessage = true;
+    const channels = new Map<WebSocketRoute, { topic: string; join: string; device: number }>();
+    const reads = [0, 0, 0, 0];
+    const delivered = [0, 0, 0, 0];
+    let disconnected = false;
+    let dropPaymentResponse = false;
+    let failOutsiderRefresh = false;
+    let delayedRead: { arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | undefined;
+
+    async function fanout() {
+      // The migration enqueues opaque hints from the real SQL transaction. This
+      // bridges them to mocked provider sockets; Supabase itself is not contacted.
+      const { rows } = await db.query<{ topic: string; event: string; payload: object }>('DELETE FROM realtime.messages RETURNING topic, event, payload');
+      for (const { topic, event, payload } of rows) {
+        expect(event).toBe(ledgerHint);
+        expect(payload).toEqual({});
+        for (const [socket, listener] of channels) if (listener.topic === `realtime:${topic}`) {
+          socket.send(JSON.stringify([listener.join, null, listener.topic, 'broadcast', { type: 'broadcast', event, payload }]));
+          delivered[listener.device]++;
+        }
+      }
+    }
+
+    const pages = await Promise.all(contexts.map(async (context, device) => {
+      await context.route(`${provider}/auth/v1/**`, async route => {
+        const incoming = route.request();
+        const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*',
+          'access-control-allow-methods': 'GET, POST, OPTIONS' };
+        const endpoint = new URL(incoming.url()).pathname;
+        if (incoming.method() === 'OPTIONS' || endpoint.endsWith('/logout') || endpoint.endsWith('/otp')) {
+          return route.fulfill({ json: {}, headers });
+        }
+        if (endpoint.endsWith('/settings')) return route.fulfill({ json: { external: {} }, headers });
+        expect(endpoint).toBe('/auth/v1/verify');
+        const { email, token } = incoming.postDataJSON() as { email: keyof typeof people; token: string };
+        expect(token).toBe('123456');
+        const account = people[email];
+        const session = randomUUID();
+        const iat = Math.floor(Date.now() / 1000);
+        const access_token = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: account.id, role: 'authenticated', iat, exp: iat + 3600, session_id: session })).toString('base64url')}.signature`;
+        tokens.set(access_token, account);
+        return route.fulfill({ headers, json: { access_token, expires_in: 3600, refresh_token: session,
+          token_type: 'bearer', user: { id: account.id, email, email_confirmed_at: '2026-01-01T00:00:00Z' } } });
+      });
+      await context.routeWebSocket('wss://splitdvide.example.test/realtime/v1/websocket**', socket => {
+        socket.onClose(() => { channels.delete(socket); });
+        if (device === 1 && disconnected) { socket.close({ code: 1000 }); return; }
+        socket.onMessage(message => {
+          const [join, ref, topic, event, payload] = JSON.parse(message.toString());
+          if (event === 'phx_join') {
+            const account = tokens.get(payload.access_token);
+            expect(topic).toBe(`realtime:${accountTopic(account!.id)}`);
+            expect(payload.config.private).toBe(true);
+            channels.set(socket, { join, topic, device });
+          }
+          if (event === 'phx_leave') channels.delete(socket);
+          socket.send(JSON.stringify([join, ref, topic, 'phx_reply', { status: 'ok', response: {} }]));
+        });
+      });
+      await context.route('**/api/shared/**', async route => {
+        const incoming = route.request();
+        const method = incoming.method();
+        const path = new URL(incoming.url()).pathname;
+        const handler = path.endsWith('/ledger') ? ledger : path.endsWith('/social') ? social : invites;
+        const body = incoming.postData() ?? undefined;
+        if (method === 'GET') {
+          reads[device]++;
+          if (device === 3 && failOutsiderRefresh) {
+            failOutsiderRefresh = false;
+            return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+          }
+        }
+        const result = await handler(new Request(incoming.url(), { method, headers: await incoming.allHeaders(), body }));
+        if (handler === social && body && JSON.parse(body).type === 'send') {
+          packets.push(body);
+          if (dropMessage && result.ok) {
+            dropMessage = false;
+            return route.abort('failed');
+          }
+        }
+        if (method === 'POST' && handler !== social) await fanout();
+        if (device === 1 && method === 'GET' && delayedRead) {
+          const hold = delayedRead;
+          delayedRead = undefined;
+          hold.arrived.resolve();
+          await hold.release.promise;
+        }
+        if (dropPaymentResponse && method === 'POST' && body?.includes('recordPayment')) {
+          dropPaymentResponse = false;
+          return route.abort('failed');
+        }
+        await route.fulfill({ status: result.status, headers: Object.fromEntries(result.headers), body: await result.text() }).catch(() => {});
+      });
+      return context.newPage();
+    }));
+
+    async function signIn(page: Page, email: keyof typeof people, path = '/') {
+      await page.goto(path);
+      await page.getByRole('button', { name: 'Use an email code' }).click();
+      await page.getByLabel('Email address').fill(email);
+      await page.getByRole('button', { name: 'Send code' }).click();
+      await page.getByLabel('One-time code').fill('123456');
+      await page.getByRole('button', { name: 'Verify code' }).click();
+      await expect(page.getByRole('heading', { name: /Hi,/ })).toBeVisible();
+    }
+
+    // Exercise Next's actual route in addition to the injected integration handler.
+    const denied = await request.get('/api/shared/ledger');
+    expect(denied.status()).toBe(401);
+    expect(denied.headers()['cache-control']).toContain('no-store');
+    expect((await request.post('/api/shared/invites', { headers: { Origin: 'https://foreign.example' }, data: {} })).status()).toBe(403);
+    expect((await request.post('/api/shared/invites', { headers: { Origin: baseURL! }, data: {} })).status()).toBe(401);
+    expect((await request.post('/api/shared/social', { headers: { Origin: baseURL! }, data: {} })).status()).toBe(401);
+
+    const [owner, device, guest, outsider] = pages;
+    await signIn(owner, 'owner@example.test');
+    await signIn(device, 'owner@example.test');
+    await signIn(outsider, 'outsider@example.test');
+    await expect.poll(() => channels.size).toBe(3);
+    await owner.getByRole('button', { name: 'Create your first group' }).click();
+    await owner.getByLabel('Group name').fill('Goa live');
+    await owner.getByLabel('Friends’ names').fill('Rahul, Priya');
+    await owner.getByRole('button', { name: 'Create group' }).click();
+    await expect(owner.getByRole('heading', { name: 'Goa live' })).toBeVisible();
+    await expect(device.getByRole('link', { name: /Goa live/ })).toBeVisible();
+    await expect(outsider.getByText('Goa live')).toHaveCount(0);
+    const groupPath = new URL(owner.url()).search;
+    await outsider.goto(`/${groupPath}`);
+    await expect(outsider.getByRole('heading', { name: 'Group unavailable' })).toBeVisible();
+    await owner.getByRole('link', { name: 'Members' }).click();
+    await owner.getByRole('button', { name: 'Manage invite for Rahul' }).click();
+    await owner.getByRole('button', { name: 'Create invite link' }).click();
+    const link = owner.getByLabel('Invite link');
+    await expect(link).toBeVisible();
+    const revoked = await link.inputValue();
+    await owner.getByRole('button', { name: 'Revoke current link' }).click();
+    await expect(link).toHaveCount(0);
+    await owner.getByRole('button', { name: 'Create invite link' }).click();
+    await expect(link).toBeVisible();
+    const invite = await link.inputValue();
+    expect(invite).not.toBe(revoked);
+    expect(new URL(invite).search).toBe('');
+    await owner.getByRole('button', { name: 'Close' }).click();
+    await outsider.goto(revoked);
+    await outsider.getByRole('button', { name: 'Join group' }).click();
+    await expect(outsider.getByRole('alert')).toContainText('this invite is no longer valid');
+    await outsider.getByRole('button', { name: 'Close' }).click();
+    await guest.goto(invite);
+    await guest.getByRole('button', { name: 'Use an email code' }).click();
+    await guest.getByLabel('Email address').fill('guest@example.test');
+    await guest.getByRole('button', { name: 'Send code' }).click();
+    await guest.getByLabel('One-time code').fill('123456');
+    await guest.getByRole('button', { name: 'Verify code' }).click();
+    await expect(guest.getByRole('dialog', { name: 'Confirm group invite' })).toBeVisible();
+    await guest.getByRole('button', { name: 'Join group' }).click();
+    await expect(guest.getByRole('link', { name: /Goa live/ })).toBeVisible();
+    expect(new URL(guest.url()).hash).toBe('');
+    await expect(owner.getByRole('button', { name: 'Manage invite for Rahul' })).toHaveCount(0);
+
+    await device.getByRole('link', { name: /Goa live/ }).click();
+    await guest.getByRole('link', { name: /Goa live/ }).click();
+    const hold = { arrived: deferred(), release: deferred() };
+    delayedRead = hold;
+    await device.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await hold.arrived.promise;
+    await owner.getByRole('button', { name: 'Add expense' }).first().click();
+    await owner.getByLabel('Amount (INR)').fill('3000');
+    await owner.getByLabel('Description').fill('Hotel live');
+    await owner.getByRole('button', { name: 'Save ₹3,000' }).click();
+    await expect(device.getByText('Hotel live')).toBeVisible();
+    hold.release.resolve();
+    await expect(guest.getByText('Hotel live')).toBeVisible();
+    await expect(device.getByText('Hotel live')).toBeVisible();
+
+    // Only the owner can select a route. The invited member sees it via a private hint.
+    await guest.getByRole('link', { name: 'Balances' }).click();
+    await expect(guest.getByText('Direct payments')).toBeVisible();
+    await expect(guest.getByRole('button', { name: 'Settle through me' })).toHaveCount(0);
+    await owner.getByRole('link', { name: 'Balances' }).click();
+    await owner.getByRole('button', { name: 'Settle through me' }).click();
+    await owner.getByRole('button', { name: 'Confirm settle through me' }).click();
+    await expect(guest.getByText('Settling through Satyam')).toBeVisible();
+    await expect(guest.getByText('Pay ₹1,000 to Satyam.')).toBeVisible();
+    await expect(guest.getByRole('button', { name: 'Switch to direct' })).toHaveCount(0);
+
+    // Hold the second device offline, then recover by rejoining (no page reload).
+    disconnected = true;
+    for (const [socket, listener] of channels) if (listener.device === 1) {
+      channels.delete(socket);
+      socket.close({ code: 1000 });
+    }
+    await guest.getByRole('button', { name: 'Record payment' }).click();
+    await guest.getByLabel('Amount paid (INR)').fill('200');
+    dropPaymentResponse = true;
+    await guest.getByRole('dialog').getByRole('button', { name: 'Record payment' }).click();
+    await expect(guest.getByRole('alert')).toContainText('Couldn’t reach shared sync');
+    await guest.getByRole('dialog').getByRole('button', { name: 'Record payment' }).click();
+    await expect(guest.getByRole('dialog')).toHaveCount(0);
+    disconnected = false;
+    await expect.poll(() => [...channels.values()].some(listener => listener.device === 1), { timeout: 25_000 }).toBe(true);
+    await expect(device.getByText('Rahul paid You')).toHaveCount(1);
+    await expect(owner.getByText('Paid ₹200 on this route')).toBeVisible();
+    await expect(guest.getByText('Pay ₹800 to Satyam.')).toBeVisible();
+    await owner.getByRole('button', { name: 'Switch to direct' }).click();
+    await owner.getByRole('button', { name: 'Confirm direct payments' }).click();
+    await expect(guest.getByText('Direct payments')).toBeVisible();
+    await expect(guest.getByText('₹800', { exact: true }).first()).toBeVisible();
+    await expect(owner.getByRole('heading', { name: 'Goa live' })).toBeVisible();
+    expect(delivered[3]).toBe(0);
+    expect(delivered.slice(0, 3).every(count => count > 0)).toBe(true);
+    expect(reads.every(count => count > 0)).toBe(true);
+
+    // Client clock: no interval while healthy, foreground fallback after a failed GET,
+    // and no additional poll once fresh data is confirmed again.
+    await outsider.clock.install();
+    const healthyReads = reads[3];
+    await outsider.clock.runFor(15_200);
+    expect(reads[3]).toBe(healthyReads);
+    failOutsiderRefresh = true;
+    await outsider.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await outsider.clock.runFor(100);
+    await expect(outsider.getByText('Couldn’t refresh. Showing the last confirmed ledger.')).toBeVisible();
+    await outsider.clock.runFor(15_200);
+    await expect(outsider.getByText('Couldn’t refresh. Showing the last confirmed ledger.')).toHaveCount(0);
+    expect(reads[3]).toBe(healthyReads + 2);
+    await outsider.clock.runFor(15_200);
+    expect(reads[3]).toBe(healthyReads + 2);
+
+    // A private expense fans out to the owner's other session, never to group members.
+    for (const page of [owner, device, guest]) {
+      await page.getByRole('link', { name: 'Personal', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Personal expenses' })).toBeVisible();
+    }
+    const guestHints = delivered[2];
+    await owner.getByRole('button', { name: 'Add record' }).first().click();
+    const form = owner.getByRole('dialog', { name: 'New record' });
+    await form.getByLabel('Amount (INR)').fill('95.50');
+    await form.getByLabel('Reason').fill('Private breakfast');
+    await form.getByRole('button', { name: 'Add record' }).click();
+    await expect(device.getByRole('button', { name: /Private breakfast/ })).toContainText('₹95.5');
+
+    // A live update must not replace the version behind an open edit form.
+    for (const page of [owner, device]) {
+      await page.getByRole('button', { name: /Private breakfast/ }).click();
+      await page.getByRole('button', { name: 'Edit record' }).click();
+    }
+    await device.getByLabel('Amount (INR)').fill('110');
+    await device.getByRole('button', { name: 'Save changes' }).click();
+    await expect(device.getByRole('button', { name: /Private breakfast/ })).toContainText('₹110');
+    await expect(owner.locator('.personal-summary')).toContainText('₹110');
+    await owner.getByLabel('Amount (INR)').fill('120');
+    await owner.getByRole('button', { name: 'Save changes' }).click();
+    await expect(owner.getByRole('alert')).toContainText('This record changed on another device');
+    await owner.keyboard.press('Escape');
+    await expect(owner.getByRole('button', { name: /Private breakfast/ })).toContainText('₹110');
+    await expect(guest.getByText('Private breakfast')).toHaveCount(0);
+    expect(delivered[2]).toBe(guestHints);
+    await owner.getByRole('link', { name: 'Social', exact: true }).click();
+    await owner.getByRole('link', { name: /Goa live/ }).click();
+
+    await device.locator('.sidebar').getByRole('link', { name: 'Shared profile' }).click();
+    await device.getByRole('button', { name: /contact details & privacy/ }).click();
+    const settings = device.getByRole('dialog', { name: 'Account' });
+    await settings.getByLabel('Username', { exact: true }).fill('owner.test');
+    await settings.getByLabel('Phone number', { exact: true }).fill('+91 98765 43210');
+    await settings.getByRole('switch', { name: 'Username visible to others' }).check();
+    await settings.getByRole('button', { name: 'Save account' }).click();
+    await expect(settings).toBeHidden();
+    const openChat = async (page: Page, name: string) => {
+      await page.getByRole('link', { name: 'Social', exact: true }).click();
+      await page.getByRole('link', { name: 'Friends', exact: true }).click();
+      await expect(page.locator('.friend-row')).toHaveCount(1);
+      await page.locator('.friend-row').filter({ hasText: name }).click();
+      await expect(page.getByRole('log')).toBeVisible();
+    };
+    await Promise.all([openChat(owner, 'Rahul'), openChat(guest, 'Satyam'), openChat(device, 'Rahul')]);
+    await expect(guest.getByText('@owner.test')).toBeVisible();
+    await expect(guest.getByText('+91 98765 43210')).toHaveCount(0);
+    const first = 'Please bring the blue folder';
+    const reply = 'Already packed 🧳';
+    await owner.getByLabel('Message Rahul', { exact: true }).fill(first);
+    await owner.getByRole('button', { name: 'Send', exact: true }).click();
+    for (const page of [guest, device, owner]) {
+      await expect(page.getByRole('log').getByText(first, { exact: true })).toHaveCount(1, { timeout: 12000 });
+    }
+    await guest.getByLabel('Message Satyam', { exact: true }).fill(reply);
+    await guest.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(owner.locator('.incoming').getByText(reply)).toBeVisible({ timeout: 12000 });
+    await device.reload();
+    await expect(device.getByRole('log').getByText(reply)).toBeVisible();
+    expect(packets).toHaveLength(2);
+    for (const secret of [first, reply]) expect(packets.join('')).not.toContain(secret);
+    const outsiderToken = [...tokens].find(([, person]) => person.id === people['outsider@example.test'].id)![0];
+    const deniedThread = await social(new Request(baseURL + '/api/shared/social', {
+      method: 'POST', headers: { Origin: baseURL!, Authorization: 'Bearer ' + outsiderToken,
+        'Content-Type': 'application/json', 'X-Splitdvide-Account': people['outsider@example.test'].id },
+      body: JSON.stringify({ type: 'conversation', peerId: new URL(owner.url()).searchParams.get('friend') }),
+    }));
+    expect(deniedThread.status).toBe(403);
+    await device.locator('.sidebar').getByRole('link', { name: 'Shared profile' }).click();
+    await device.getByRole('button', { name: 'Sign out' }).click();
+    await expect(device.getByLabel('Email address')).toBeVisible();
+    await signIn(device, 'outsider@example.test');
+    await device.locator('.sidebar').getByRole('link', { name: 'Shared profile' }).click();
+    await expect(device.getByText('Finish account setup')).toBeVisible();
+    await expect(device.getByText('@owner.test')).toHaveCount(0);
+    await expect(device.getByText(reply)).toHaveCount(0);
+    expect(await device.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('splitdvide:')))).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await db.close();
+  }
+});

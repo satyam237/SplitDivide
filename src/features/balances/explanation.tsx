@@ -54,19 +54,25 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
     if (entry.kind === 'payment') {
       const outgoing = entry.from === id;
       if (!outgoing && entry.to !== id) continue;
-      if (outgoing) sent += entry.amount;
-      else received += entry.amount;
+      if (!entry.voided) {
+        if (outgoing) sent += entry.amount;
+        else received += entry.amount;
+      }
       lines.push({ entry, title: outgoing ? 'Payment sent' : 'Payment received',
-        detail: `${who(group, entry.from)} → ${who(group, entry.to)}`, impact: change(entry, id) });
+        detail: `${who(group, entry.from)} → ${who(group, entry.to)}${entry.voided ? ' · Voided' : ''}`,
+        impact: change(entry, id) });
     } else {
       const isPayer = entry.payerId === id;
       const allocation = entry.shares.find(s => s.memberId === id);
+      const fronted = isPayer ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
       if (!isPayer && !allocation) continue;
-      if (isPayer) paid += entry.amount;
+      if (!entry.voided && isPayer) paid += entry.amount;
       const allocated = allocation?.amount ?? 0;
-      share += allocated;
+      if (!entry.voided) share += allocated + fronted;
       const payer = isPayer ? `Paid ${money(entry.amount)}` : `Paid by ${who(group, entry.payerId)}`;
-      lines.push({ entry, title: entry.description, detail: `${payer} · Share ${money(allocated)}`, impact: change(entry, id) });
+      lines.push({ entry, title: entry.description,
+        detail: `${payer} · Share ${money(allocated)}${fronted ? ` · one-off ${money(fronted)}` : ''}${entry.voided ? ' · Voided' : ''}`,
+        impact: change(entry, id) });
     }
   }
   lines.sort((a, b) => b.entry.date.localeCompare(a.entry.date) || b.entry.createdAt.localeCompare(a.entry.createdAt));

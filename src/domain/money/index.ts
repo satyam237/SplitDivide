@@ -1,4 +1,4 @@
-import type { Entry, Group, Member, Payment, Share } from '../../contracts/ledger';
+import type { Entry, Group, Member, Payment, SettlementMode, Share } from '../../contracts/ledger';
 import { amount } from '../../contracts/ledger';
 
 const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
@@ -25,12 +25,26 @@ export function checkShares(total: number, shares: Share[], members: Member[]) {
       shares.some(s => !Number.isSafeInteger(s.amount) || s.amount < 0 || !members.some(m => m.id === s.memberId))) {
     throw new Error('Check the participants and their shares.');
   }
-  if (shares.reduce((sum, s) => sum + s.amount, 0) !== total) throw new Error('Shares must add up to the bill.');
+  if (shares.reduce((sum, s) => sum + s.amount, 0) > total) throw new Error('Shares can’t exceed the bill.');
+}
+
+/** An exact split may be below the bill total. The payer then carries the rest as their own share. */
+export function allocateRemainder(total: number, shares: Share[], payerId: string): Share[] {
+  const allocated = shares.reduce((sum, s) => sum + s.amount, 0);
+  if (allocated >= total) return shares;
+  const remainder = total - allocated;
+  return shares.some(s => s.memberId === payerId)
+    ? shares.map(s => s.memberId === payerId ? { ...s, amount: s.amount + remainder } : s)
+    : [...shares, { memberId: payerId, amount: remainder }];
 }
 
 export function change(entry: Entry, id: string) {
+  if (entry.voided) return 0;
   if (entry.kind === 'payment') return entry.from === id ? entry.amount : entry.to === id ? -entry.amount : 0;
-  return (entry.payerId === id ? entry.amount : 0) - (entry.shares.find(s => s.memberId === id)?.amount ?? 0);
+  const fronted = entry.payerId === id
+    ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
+  return (entry.payerId === id ? entry.amount : 0)
+    - (entry.shares.find(s => s.memberId === id)?.amount ?? 0) - fronted;
 }
 
 export function positions(group: Group) {
@@ -40,7 +54,58 @@ export function positions(group: Group) {
   }));
 }
 
-export function suggestions(group: Group): Payment[] {
+/** A leader can owe nothing personally and still have both collections and payouts. */
+export function leaderPlan(group: Group) {
+  const balances = positions(group);
+  const leader = balances.find(member => member.id === group.ownerId);
+  if (!leader || (group.settlement && group.settlement.creatorId !== leader.id)) {
+    throw new Error('The group leader could not be verified.');
+  }
+  const transfers: Payment[] = [];
+  let collect = 0;
+  let distribute = 0;
+  for (const member of balances) {
+    if (member.id === leader.id || !member.net) continue;
+    if (member.net < 0) {
+      transfers.push({ from: member.id, to: leader.id, amount: -member.net });
+      collect -= member.net;
+    } else {
+      transfers.push({ from: leader.id, to: member.id, amount: member.net });
+      distribute += member.net;
+    }
+  }
+  // Prior routes are already reflected in the nets. Count only live payments on
+  // this route for progress, without mistaking money in transit for personal debt.
+  const progress = new Map<string, { paid: number; received: number }>();
+  let own = leader.net;
+  if (group.settlement?.mode === 'leader') {
+    for (const entry of group.entries) {
+      if (entry.kind !== 'payment' || entry.voided || entry.settlementId !== group.settlement.id) continue;
+      const incoming = entry.to === leader.id;
+      const other = incoming ? entry.from : entry.to;
+      const totals = progress.get(other) ?? { paid: 0, received: 0 };
+      if (incoming) totals.paid += entry.amount;
+      else totals.received += entry.amount;
+      progress.set(other, totals);
+      own += incoming ? entry.amount : -entry.amount;
+    }
+  }
+  return { leader, collect, distribute, own, progress, transfers };
+}
+
+export function paymentLimit(group: Group, from: string, to: string) {
+  if (from === to) return 0;
+  if (group.settlement?.mode === 'leader') {
+    return leaderPlan(group).transfers.find(p => p.from === from && p.to === to)?.amount ?? 0;
+  }
+  const balances = positions(group);
+  const sender = balances.find(m => m.id === from);
+  const receiver = balances.find(m => m.id === to);
+  return sender && receiver ? Math.max(0, Math.min(-sender.net, receiver.net)) : 0;
+}
+
+export function suggestions(group: Group, mode: SettlementMode = group.settlement?.mode ?? 'direct'): Payment[] {
+  if (mode === 'leader') return leaderPlan(group).transfers;
   const balances = positions(group);
   const result: Payment[] = [];
   while (balances.length > 1) {
@@ -56,5 +121,5 @@ export function suggestions(group: Group): Payment[] {
   return result;
 }
 
-export const spending = (group: Group) => group.entries.reduce((sum, e) => e.kind === 'expense' ? sum + e.amount : sum, 0);
+export const spending = (group: Group) => group.entries.reduce((sum, e) => e.kind === 'expense' && !e.voided ? sum + e.amount : sum, 0);
 export const myBalance = (group: Group) => group.entries.reduce((sum, entry) => sum + change(entry, group.viewerId), 0);

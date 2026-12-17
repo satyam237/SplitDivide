@@ -44,14 +44,33 @@ test('rounds an equal split and validates an exact split when the payer is exclu
 
   const exact = await startExpense(page, 'Tea stop', '21.26');
   await participant(exact, 'You').uncheck();
-  await participant(exact, 'Dev').uncheck();
   await exact.getByRole('button', { name: 'Exact amounts' }).click();
+  // Switching starts each selected person from the equal distribution.
+  await expect(exact.getByLabel('Rahul share')).toHaveValue('7.09');
+  await expect(exact.getByLabel('Priya share')).toHaveValue('7.09');
+  await expect(exact.getByLabel('Dev share')).toHaveValue('7.08');
+  await expect(exact.getByRole('status')).toHaveText('₹0 left to split');
+  await expect(exact.getByRole('status')).toHaveClass(/exact/);
+  // Over the bill turns the remainder red.
   await exact.getByLabel('Rahul share').fill('17.10');
+  await expect(exact.getByRole('status')).toHaveText('₹10.01 over total');
+  await expect(exact.getByRole('status')).toHaveClass(/over/);
+  // Below the bill is gray, and the last empty share is derived from the rest.
+  await exact.getByLabel('Priya share').fill('');
+  await expect(exact.getByLabel('Priya share')).toHaveAttribute('placeholder', '₹7.09');
+  await exact.getByLabel('Dev share').fill('');
+  await expect(exact.getByRole('status')).toHaveText('₹4.16 left to split');
+  await expect(exact.getByRole('status')).toHaveClass(/under/);
   await exact.getByLabel('Priya share').fill('4.15');
-  await expect(exact.getByRole('status')).toHaveText('₹0.01 left to split');
+  await expect(exact.getByLabel('Dev share')).toHaveValue('0.01');
+  await expect(exact.getByRole('status')).toHaveText('₹0 left to split');
+  await expect(exact.getByRole('status')).toHaveClass(/exact/);
+  // Editing the derived share directly can go over; the form rejects it until fixed.
+  await exact.getByLabel('Dev share').fill('0.02');
+  await expect(exact.getByRole('status')).toHaveText('₹0.01 over total');
   await exact.getByRole('button', { name: 'Save ₹21.26' }).click();
-  await expect(exact.getByRole('alert')).toHaveText('Shares must add up to the bill.');
-  await exact.getByLabel('Priya share').fill('4.16');
+  await expect(exact.getByRole('alert')).toHaveText('Shares can’t exceed the bill.');
+  await exact.getByLabel('Dev share').fill('0.01');
   await expect(exact.getByRole('status')).toHaveText('₹0 left to split');
   await submitAndClose(exact, 'Save ₹21.26');
 
@@ -59,7 +78,7 @@ test('rounds an equal split and validates an exact split when the payer is exclu
   await expect(page.getByText(/₹121\.26 spent/)).toBeVisible();
   for (const [description, summary, shares] of [
     ['Trail snacks', 'You paid ₹100 · Equal split', ['Rahul ₹33.34', 'Priya ₹33.33', 'Dev ₹33.33']],
-    ['Tea stop', 'You paid ₹21.26 · Exact split', ['Rahul ₹17.1', 'Priya ₹4.16']],
+    ['Tea stop', 'You paid ₹21.26 · Exact split', ['Rahul ₹17.1', 'Priya ₹4.15', 'Dev ₹0.01']],
   ] as const) {
     await expect(expense(page, description)).toHaveCount(1);
     await expense(page, description).click();
@@ -72,7 +91,89 @@ test('rounds an equal split and validates an exact split when the payer is exclu
   const balances = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Member balances' }) });
   for (const [name, position, amount] of [
     ['You', 'Gets back', '₹121.26'], ['Rahul', 'Owes', '₹50.44'],
-    ['Priya', 'Owes', '₹37.49'], ['Dev', 'Owes', '₹33.33'],
+    ['Priya', 'Owes', '₹37.48'], ['Dev', 'Owes', '₹33.34'],
+  ]) {
+    const row = balances.getByText(name, { exact: true }).locator('..');
+    await expect(row.getByText(position, { exact: true })).toBeVisible();
+    await expect(row.getByText(amount, { exact: true })).toBeVisible();
+  }
+});
+
+test('exact amounts start from the equal split and derive only an empty share', async ({ page }) => {
+  await createGroup(page, 'Split lab', 'Rahul, Priya');
+  const draft = await startExpense(page, 'Group dinner', '100');
+  await participant(draft, 'Rahul').uncheck();
+  await draft.getByRole('button', { name: 'Exact amounts' }).click();
+  await expect(draft.getByLabel('You share')).toHaveValue('50');
+  await expect(draft.getByLabel('Priya share')).toHaveValue('50');
+  await expect(draft.getByRole('status')).toHaveClass(/exact/);
+
+  // Editing a filled field keeps the other value, so a shortfall is allowed.
+  await draft.getByLabel('Priya share').fill('30');
+  await expect(draft.getByLabel('You share')).toHaveValue('50');
+  await expect(draft.getByRole('status')).toHaveText('₹20 left to split');
+  await expect(draft.getByRole('status')).toHaveClass(/under/);
+
+  // Over the bill is still rejected.
+  await draft.getByLabel('Priya share').fill('140');
+  await expect(draft.getByRole('status')).toHaveText('₹90 over total');
+  await expect(draft.getByRole('status')).toHaveClass(/over/);
+  await draft.getByRole('button', { name: 'Save ₹100' }).click();
+  await expect(draft.getByRole('alert')).toHaveText('Shares can’t exceed the bill.');
+
+  // Clearing the other field lets it derive the remainder once.
+  await draft.getByLabel('Priya share').fill('40');
+  await draft.getByLabel('You share').fill('');
+  await expect(draft.getByRole('status')).toHaveText('₹60 left to split');
+  await draft.getByLabel('Priya share').fill('35');
+  await expect(draft.getByLabel('You share')).toHaveValue('65');
+  await expect(draft.getByRole('status')).toHaveClass(/exact/);
+
+  // Editing the derived share hands both fields back to manual entry.
+  await draft.getByLabel('You share').fill('20');
+  await expect(draft.getByLabel('Priya share')).toHaveValue('35');
+  await expect(draft.getByRole('status')).toHaveText('₹45 left to split');
+  await draft.getByLabel('You share').fill('10');
+  await expect(draft.getByLabel('Priya share')).toHaveValue('35');
+  await expect(draft.getByRole('status')).toHaveText('₹55 left to split');
+
+  // A third participant derives the single empty share and keeps it in sync.
+  await participant(draft, 'Rahul').check();
+  await draft.getByLabel('Priya share').fill('');
+  await expect(draft.getByRole('status')).toHaveText('₹90 left to split');
+  await draft.getByLabel('Priya share').fill('5');
+  await expect(draft.getByLabel('Rahul share')).toHaveValue('85');
+  await expect(draft.getByRole('status')).toHaveClass(/exact/);
+  await draft.getByLabel('You share').fill('20');
+  await expect(draft.getByLabel('Rahul share')).toHaveValue('75');
+  await expect(draft.getByRole('status')).toHaveClass(/exact/);
+});
+
+test('allows an exact split below the bill and adds the rest to the payer', async ({ page }) => {
+  await createGroup(page, 'Subscriptions', 'Rahul, Priya, Dev');
+  const draft = await startExpense(page, 'Family plan', '100');
+  await participant(draft, 'You').uncheck();
+  await draft.getByRole('button', { name: 'Exact amounts' }).click();
+  await expect(draft.getByLabel('Rahul share')).toHaveValue('33.34');
+  await draft.getByLabel('Rahul share').fill('10');
+  await draft.getByLabel('Priya share').fill('15');
+  await draft.getByLabel('Dev share').fill('5');
+  await expect(draft.getByRole('status')).toHaveText('₹70 left to split');
+  await expect(draft.getByRole('status')).toHaveClass(/under/);
+  await expect(draft.getByText('The unallocated rest counts as the payer’s own share.')).toBeVisible();
+  await submitAndClose(draft, 'Save ₹100');
+
+  await page.reload();
+  await expect(page.getByText(/₹100 spent/)).toBeVisible();
+  await expense(page, 'Family plan').click();
+  const details = page.getByRole('dialog');
+  await expect(details.getByRole('listitem')).toHaveText(['Rahul ₹10', 'Priya ₹15', 'Dev ₹5', 'You ₹70']);
+  await details.getByRole('button', { name: 'Close' }).click();
+  await page.getByRole('link', { name: 'Balances', exact: true }).click();
+  const balances = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Member balances' }) });
+  for (const [name, position, amount] of [
+    ['You', 'Gets back', '₹30'], ['Rahul', 'Owes', '₹10'],
+    ['Priya', 'Owes', '₹15'], ['Dev', 'Owes', '₹5'],
   ]) {
     const row = balances.getByText(name, { exact: true }).locator('..');
     await expect(row.getByText(position, { exact: true })).toBeVisible();
@@ -178,7 +279,7 @@ test('removing samples preserves a created group and a sample with a user expens
   await groupLink(page, 'Goa getaway').click();
   await submitAndClose(await startExpense(page, 'Ferry ticket', '90'), 'Save ₹90');
 
-  await page.getByRole('link', { name: 'You', exact: true }).click();
+  await page.locator('.mobile-head').getByRole('link', { name: 'Local profile' }).click();
   await page.getByRole('button', { name: 'Remove sample groups' }).click();
   const cleanup = page.getByRole('dialog', { name: 'Remove sample groups' });
   await expect(cleanup.getByText(/Remove Flat 302, Dinner club\?/)).toBeVisible();

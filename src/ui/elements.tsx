@@ -1,8 +1,7 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowLeftRight, BedDouble, CarFront, Lightbulb, Receipt, ShoppingBasket, Utensils, X } from 'lucide-react';
-import type { ReactNode } from 'react';
+import dynamic from 'next/dynamic';
+import { ArrowLeftRight, BedDouble, CarFront, Lightbulb, Receipt, ShoppingBasket, Utensils } from 'lucide-react';
 import type { Entry, Group, Member } from '../contracts/ledger';
-import { money } from '../domain/money';
+import { money, myBalance, positions } from '../domain/money';
 
 export function Logo() {
   return <span className="brand"><svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true">
@@ -54,7 +53,11 @@ export function EntryIcon({ entry }: { entry: Entry }) {
 export function balanceText(net: number) {
   return net > 0 ? 'You’re owed' : net < 0 ? 'You owe' : 'Settled up';
 }
-export function Balance({ net }: { net: number }) {
+export function Balance({ group }: { group: Group }) {
+  const net = myBalance(group);
+  if (net === 0 && group.settlement?.mode === 'leader' && positions(group).some(member => member.net !== 0)) {
+    return <span className="balance"><small>{group.viewerId === group.ownerId ? 'Leading settlement' : 'You’re even'}</small></span>;
+  }
   return <span className={`balance ${net > 0 ? 'credit' : net < 0 ? 'debit' : ''}`}>
     <small>{balanceText(net)}</small>{net !== 0 && <strong>{money(Math.abs(net))}</strong>}
   </span>;
@@ -63,21 +66,12 @@ export function who(group: Group, id: string) {
   return id === group.viewerId ? 'You' : group.members.find(m => m.id === id)?.name ?? 'Unknown';
 }
 
-export function Sheet({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy: boolean }) {
-  return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close(); }}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="overlay"/>
-      <Dialog.Content className="sheet" aria-describedby={undefined} onOpenAutoFocus={event => {
-        const input = (event.target as HTMLElement).querySelector('input');
-        if (input) {
-          event.preventDefault();
-          input.focus({ preventScroll: true });
-        }
-      }}>
-        <div className="sheet-heading"><Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close className="icon-button" disabled={busy} aria-label="Close"><X size={22}/></Dialog.Close></div>
-        {children}
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
+// Keep the dialog and focus-management code off the initial dashboard path.
+const loadSheet = () => import('./sheet');
+export const Sheet = dynamic(loadSheet, {
+  loading: () => <div role="status" className="overlay sheet-loading">Opening…</div>,
+});
+
+export function warmSheet() {
+  void loadSheet().catch(() => { /* Speculative load; retry on open. */ });
 }

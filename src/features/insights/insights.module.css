@@ -1,0 +1,74 @@
+.spending { color: var(--pine); }
+.toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 16px;
+  font-size: 1.04rem;
+  text-align: left;
+  letter-spacing: -.02em;
+  border-radius: var(--round);
+}
+.toggle svg:last-child { margin-left: auto; }
+.toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.report:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  align-items: start;
+  gap: 24px;
+  border-top: 1px solid var(--line);
+  padding: 14px clamp(12px, 3vw, 24px) 22px;
+}
+.report h3 { font-size: 1rem; margin: 10px 0; }
+.month, .categories li > div, .sources > div, .result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.month, .amount { text-align: center; }
+.amount strong { font-size: 2rem; letter-spacing: -.045em; }
+.trend {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin-top: 12px;
+}
+.trend button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: end;
+  gap: 7px;
+  height: 110px;
+  border-radius: 8px;
+  font-size: .78rem;
+  color: var(--soft);
+}
+.trend button:hover { background: var(--paper); }
+.trend span { width: min(58%, 34px); min-height: 3px; background: #92bdab; border-radius: 6px 6px 2px 2px; }
+.trend [aria-pressed=true] { font-weight: 740; color: var(--pine); }
+.trend [aria-pressed=true] span { background: var(--pine); }
+.categories, .sources { display: grid; gap: 10px; font-size: .91rem; overflow-wrap: anywhere; }
+.track { height: 5px; border-radius: 5px; margin-top: 3px; background: var(--tint); }
+.track span { background: var(--credit); height: 100%; border-radius: 5px; }
+.sources { border-top: 1px solid var(--line); padding-top: 12px; margin-block: 15px 10px; }
+.sources dd { font-weight: 650; }
+.filters { margin-block: 18px; }
+.search { display: flex; gap: 9px; }
+.search label { position: relative; flex: 1; }
+.search label svg { position: absolute; left: 11px; top: 15px; color: var(--soft); }
+.search label input[type=search] { margin: 0; padding-inline: 35px 5px; }
+.search button { padding-inline: 12px; gap: 5px; }
+.fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+.fields input, .fields select { min-inline-size: 0; max-inline-size: 100%; }
+.result button { flex-shrink: 0; }
+@media (max-width: 360px) {
+  .search button { padding-inline: 9px; }
+  .search button svg { display: none; }
+}

@@ -1,21 +1,22 @@
 import Link from 'next/link';
-import { ArrowLeft, ArrowRight, Plus, UserPlus } from 'lucide-react';
+import { ArrowLeft, Plus, UserPlus } from 'lucide-react';
 import type { Group, Payment } from '../../contracts/ledger';
-import { money, myBalance, spending, suggestions } from '../../domain/money';
-import { Avatar, Balance, GroupArt, who } from '../../ui/elements';
+import { money, spending } from '../../domain/money';
+import { Avatar, Balance, GroupArt } from '../../ui/elements';
 import { Activity, type Inspect } from '../activity/list';
 import { MemberBalances } from '../balances/explanation';
+import { Settlement } from '../balances/settlement';
 
-export function GroupDetail({ group, tab, addMember, addExpense, pay, inspect }: {
+export function GroupDetail({ group, tab, addMember, addExpense, pay, changeRoute, inspect, manageInvite }: {
   group: Group; tab: string; addMember: () => void; addExpense: () => void;
-  pay: (payment: Payment) => void; inspect: Inspect;
+  pay: (payment: Payment) => void; changeRoute: () => void; inspect: Inspect;
+  manageInvite?: (memberId: string) => void;
 }) {
-  const transfers = tab === 'balances' ? suggestions(group) : [];
   return <>
     <Link className="text-action" href="/?view=groups"><ArrowLeft size={18}/> All groups</Link>
     <header className="page-head group-head">
       <GroupArt theme={group.theme}/><div className="grow min-w-0"><h1>{group.name}</h1><p className="subtle">{group.members.length} members · {money(spending(group))} spent</p></div>
-      <Balance net={myBalance(group)}/>
+      <Balance group={group}/>
       <button className="primary desktop-add" onClick={addExpense}><Plus/>Add expense</button>
     </header>
     <nav className="tabs" aria-label="Group details">{['Expenses', 'Balances', 'Members'].map(label =>
@@ -24,18 +25,15 @@ export function GroupDetail({ group, tab, addMember, addExpense, pay, inspect }:
     {tab === 'expenses' && <Activity detail groups={[group]} inspect={inspect}/>}
     {tab === 'balances' && <div className="columns">
       <MemberBalances key={group.id} group={group}/>
-      <section><h2>Settle up</h2>
-        {!transfers.length ? <p className="empty">All settled</p> : <div className="panel">{transfers.map(p => {
-          const involved = [p.from, p.to].includes(group.viewerId);
-          return <div className="row transfer" key={`${p.from}-${p.to}`}>
-            <span className="row-content"><strong>{who(group, p.from)} <ArrowRight aria-label="pays" size={16}/> {who(group, p.to)}</strong><small>{money(p.amount)}</small></span>
-            {involved && <button className="secondary" onClick={() => pay(p)}>Record payment</button>}
-          </div>;
-        })}</div>}
-        {!!transfers.length && <p className="hint mt-4">Suggested payments use net balances, so you may repay someone other than the original payer. Only record payments you made or received.</p>}
-      </section>
+      <Settlement group={group} pay={pay} changeRoute={changeRoute}/>
     </div>}
-    {tab === 'members' && <><div className="panel">{group.members.map(m => <div className="row" key={m.id}><Avatar name={m.name}/><strong>{m.name}{m.id === group.viewerId ? ' (you)' : ''}</strong></div>)}</div>
-      <button className="secondary mt-4" onClick={addMember}><UserPlus/> Add member</button></>}
+    {tab === 'members' && <><div className="panel">{group.members.map(m => <div className="row" key={m.id}>
+      <Avatar name={m.name}/><strong className="row-content">{m.name}{m.id === group.viewerId ? ' (you)' : ''}
+        {group.settlement?.mode === 'leader' && m.id === group.ownerId && <small>Settlement leader</small>}
+      </strong>
+      {manageInvite && group.inviteSlots?.includes(m.id) && <button className="secondary" onClick={() => manageInvite(m.id)}
+        aria-label={`Manage invite for ${m.name}`}>{group.issuedInvites?.some(i => i.memberId === m.id) ? 'Manage link' : 'Invite'}</button>}
+    </div>)}</div>
+      {(!manageInvite || group.inviteSlots != null) && <button className="secondary mt-4" onClick={addMember}><UserPlus/> Add member</button>}</>}
   </>;
 }

@@ -2,6 +2,12 @@ import { expect, test } from '@playwright/test';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+test('shared routes are disabled in the default local preview', async ({ request }) => {
+  const response = await request.get('/api/shared/ledger');
+  expect(response.status()).toBe(404);
+  expect(response.headers()['cache-control']).toContain('no-store');
+});
+
 test('create a group and split a bill from a phone; refresh keeps shares', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'New group' }).click();

@@ -1,0 +1,34 @@
+.wrap {
+  margin-block: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.wrap summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px;
+  color: var(--pine);
+  font-size: .94rem;
+  cursor: pointer;
+  list-style: none;
+}
+.wrap summary::-webkit-details-marker { display: none; }
+.wrap summary strong { flex: 1; }
+.wrap details[open] summary > svg:last-child { transform: rotate(180deg); }
+.body, .editor, .item { display: grid; gap: 12px; }
+.body { padding: 0 15px 15px; }
+.item { border-top: 1px solid var(--line); padding-top: 12px; gap: 5px; }
+.item strong { font-size: .94rem; }
+.item small { overflow-wrap: anywhere; }
+.actions { display: flex; gap: 2px 16px; flex-wrap: wrap; align-items: center; }
+.actions > button { max-width: 100%; }
+.editor { padding: 14px; border-radius: 12px; background: var(--paper); }
+.editor select { width: 100%; text-overflow: ellipsis; }
+.editor input { width: 100%; }
+.status { color: var(--debit); font-weight: 650; }
+.due { color: var(--credit); font-weight: 650; }
+.line { display: flex; gap: 6px 10px; flex-wrap: wrap; align-items: baseline; }
+.line time { font-size: .85rem; color: var(--soft); }
