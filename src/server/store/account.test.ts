@@ -52,12 +52,20 @@ describe('account deletion', () => {
     await social(owner, { type: 'profile', account: {
       username: 'owner', email: '', phone: '', visibility: privateVisibility(), setupComplete: true,
     } });
+    await db.query('INSERT INTO splitdvide_private.reminder_preferences (account_id, alerts) VALUES ($1, true)', [owner.id]);
+    await db.query('INSERT INTO splitdvide_private.reminder_queue (account_id, kind, ref, due_date) VALUES ($1, \'loan\', \'x\', \'2026-01-01\')', [owner.id]);
+    await db.query(`INSERT INTO splitdvide_private.recurring_rules
+      (id, group_id, expense_id, created_by, interval, next_date, anchor) VALUES ($1, $2, 'missing', $3, 'monthly', '2026-01-01', 1)`,
+      [randomUUID(), group.id, owner.id]);
     await ledger.deleteAccount(owner);
     await db.exec('RESET ROLE');
     expect((await db.query('SELECT id FROM splitdvide_private.accounts')).rows).toEqual([]);
     expect((await db.query('SELECT id FROM splitdvide_private.groups')).rows).toEqual([]);
     expect((await db.query('SELECT id FROM splitdvide_private.personal_entries')).rows).toEqual([]);
     expect((await db.query('SELECT id FROM splitdvide_private.social_profiles')).rows).toEqual([]);
+    expect((await db.query('SELECT account_id FROM splitdvide_private.reminder_preferences')).rows).toEqual([]);
+    expect((await db.query('SELECT id FROM splitdvide_private.reminder_queue')).rows).toEqual([]);
+    expect((await db.query('SELECT id FROM splitdvide_private.recurring_rules')).rows).toEqual([]);
     await db.exec('SET ROLE splitdvide_runtime');
 
     const shared = await ledger.write(owner, { operationId: randomUUID(), command: {

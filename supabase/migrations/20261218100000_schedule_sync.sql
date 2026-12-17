@@ -44,7 +44,7 @@ REVOKE ALL ON TABLE splitdvide_private.recurring_rules, splitdvide_private.remin
   splitdvide_private.reminder_queue FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON splitdvide_private.recurring_rules TO splitdvide_runtime;
 GRANT UPDATE (interval, next_date, anchor, active, updated_at) ON splitdvide_private.recurring_rules TO splitdvide_runtime;
-GRANT SELECT, INSERT ON splitdvide_private.reminder_preferences TO splitdvide_runtime;
+GRANT SELECT, INSERT, DELETE ON splitdvide_private.reminder_preferences TO splitdvide_runtime;
 GRANT UPDATE (alerts, quiet_start, quiet_end, cooldown_minutes, timezone, last_delivered_at, updated_at)
   ON splitdvide_private.reminder_preferences TO splitdvide_runtime;
 GRANT SELECT, INSERT, UPDATE (delivered_at), DELETE ON splitdvide_private.reminder_queue TO splitdvide_runtime;

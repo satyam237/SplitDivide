@@ -488,6 +488,10 @@ export function createSharedStore(db: Database): SharedStore {
           'SELECT DISTINCT group_id AS id FROM splitdvide_private.members WHERE account_id = $1 AND removed_at IS NULL',
           [actorId]);
         const ids = groups.map(row => row.id);
+        await tx.query('DELETE FROM splitdvide_private.reminder_queue WHERE account_id = $1', [actorId]);
+        await tx.query('DELETE FROM splitdvide_private.reminder_preferences WHERE account_id = $1', [actorId]);
+        await tx.query('DELETE FROM splitdvide_private.recurring_rules WHERE created_by = $1 OR group_id = ANY($2::text[])',
+          [actorId, ids]);
         if (ids.length) {
           if (await attachmentsAvailable(tx)) {
             await tx.query('DELETE FROM splitdvide_private.attachments WHERE group_id = ANY($1::text[])', [ids]);
