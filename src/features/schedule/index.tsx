@@ -37,7 +37,7 @@ export function ScheduleAlerts({ groups, personal, accountId, client }: Source) 
   const local = useSchedule(accountId);
   const refreshKey = groups.map(group => group.id + ':' + group.revision).join('|') + '|' +
     personal.map(entry => entry.id + ':' + entry.version).join(',');
-  const { state: remoteState, mutate: remoteMutate } = useServerSchedule(client, refreshKey);
+  const { state: remoteState, mutate: remoteMutate } = useServerSchedule(client, refreshKey, false);
   useEffect(() => {
     const alerts = client ? remoteState?.preferences.alerts ?? false : local.settings?.alerts ?? false;
     if (!alerts || local.settings?.lastAlert === local.today || !('Notification' in window) ||

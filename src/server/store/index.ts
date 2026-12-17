@@ -17,7 +17,9 @@ function database() {
       if (!hostname || !pathname.slice(1)) throw new LedgerError('unavailable');
       const certificate = process.env.DATABASE_CA_CERT_BASE64;
       pool = postgres(url, {
-        max: 5, prepare: false, connect_timeout: 5, idle_timeout: 20,
+        // Serverless instances stay warm, so keep each pool small and release idle
+        // clients quickly to stay within the hosted session pooler limit.
+        max: 2, prepare: false, connect_timeout: 5, idle_timeout: 5,
         ...(certificate && { ssl: { ca: Buffer.from(certificate, 'base64').toString('utf8'), rejectUnauthorized: true } }),
       });
     } catch {

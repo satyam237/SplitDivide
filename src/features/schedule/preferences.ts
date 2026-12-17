@@ -38,7 +38,7 @@ export function update(key: string, change: (current: Preferences) => Preference
   } catch { return false; }
 }
 
-export function useServerSchedule(client?: SharedClient, refreshKey = '') {
+export function useServerSchedule(client?: SharedClient, refreshKey = '', poll = true) {
   const [state, setState] = useState<ScheduleState | null>(null);
   const [error, setError] = useState(false);
   const [version, setVersion] = useState(0);
@@ -52,14 +52,16 @@ export function useServerSchedule(client?: SharedClient, refreshKey = '') {
       }).catch(() => { if (!controller.signal.aborted) setError(true); });
     }
     load();
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') load(); }, 15_000);
+    const timer = poll ? window.setInterval(() => {
+      if (document.visibilityState === 'visible') load();
+    }, 60_000) : undefined;
     window.addEventListener('focus', load);
     return () => {
       controller.abort();
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearInterval(timer);
       window.removeEventListener('focus', load);
     };
-  }, [client, refreshKey, version]);
+  }, [client, poll, refreshKey, version]);
   const mutate = useCallback(async (request: ScheduleRequest) => {
     if (!client) return false;
     try {
