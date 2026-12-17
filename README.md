@@ -43,6 +43,10 @@ When adding or editing an expense, attach up to three receipts (JPG, PNG, WebP, 
 - `pnpm exec playwright test --config playwright.shared.config.ts` builds shared mode with synthetic settings and tests isolated browser sessions, real ledger SQL in PGlite, and simulated Auth/Realtime. It uses a separate `.next-shared` build directory. Neither Playwright suite restarts the dev server on port 3000.
 - For the live beta gate, use two distinct test accounts, a second browser profile/device for one account, and an outsider. Follow [the Goa acceptance story](plan.md#end-to-end-acceptance-test-the-goa-trip). Check first login, reload and token refresh; issue, replace, revoke and claim invites; verify cross-device bills and repayments without reload, outsider denial, and reconnection after a disconnect. Measure commit-to-visible delay in this environment. The offline suite does not prove hosted OTP delivery, Supabase channel authorization or replication latency.
 
+## Operations
+
+See [docs/operations.md](docs/operations.md) for the production topology, backup/restore drill, Vercel rollback procedure, monitoring notes, and secret rotation checklist. Rate limits are enforced durably in PostgreSQL for ledger writes, invites, uploads, chat, schedules, and friend referrals.
+
 ## Development boundaries
 
 All amounts are integer paise. `src/contracts/ledger.ts` defines commands, snapshot types and the client API. `src/domain/` applies validated commands, allocations and settlements. `src/client/preview.ts` persists versioned local snapshots, not production data. `src/contracts/shared.ts` defines the server store boundary; the routes derive `Account` only from a verified provider session, never from request JSON. See [plan.md](plan.md) for the rollout and worktree ownership.

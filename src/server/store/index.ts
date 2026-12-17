@@ -1,4 +1,5 @@
 import 'server-only';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import postgres from 'postgres';
 import { LedgerError, type SharedStore } from '../../contracts/shared';
 import { createSharedStore, type Connection, type Database } from './store';
@@ -6,6 +7,7 @@ import { createSocialStore } from './social';
 import { createScheduleStore, runReminderJob } from './schedule';
 
 let sharedStore: SharedStore | undefined;
+const requestClient = new AsyncLocalStorage<ReturnType<typeof postgres>>();
 
 function config() {
   const url = process.env.DATABASE_URL;
@@ -27,10 +29,7 @@ function config() {
   }
 }
 
-// Serverless instances freeze with open sockets. Open one connection per database
-// operation and close it immediately so frozen functions never consume the hosted
-// pooler's 15-client limit while idle.
-function client() {
+function newClient() {
   const { url, options } = config();
   return postgres(url, options);
 }
@@ -39,8 +38,28 @@ async function close(sql: ReturnType<typeof postgres>) {
   try { await sql.end({ timeout: 1 }); } catch { /* The operation result is already known. */ }
 }
 
+/**
+ * Run one API request on one short-lived database connection, then close it.
+ * This avoids both per-query handshakes and frozen serverless idle clients that
+ * would otherwise exhaust the hosted pooler's client limit.
+ */
+export async function withRequestDatabase<T>(run: () => Promise<T>): Promise<T> {
+  if (requestClient.getStore()) return run();
+  const sql = newClient();
+  return requestClient.run(sql, async () => {
+    try { return await run(); }
+    finally { await close(sql); }
+  });
+}
+
 export async function activeSession(id: string, session: string) {
-  const sql = client();
+  const current = requestClient.getStore();
+  if (current) {
+    const [row] = await current.unsafe<{ active: boolean }[]>(
+      'SELECT splitdvide_private.active_session($1::uuid, $2::uuid) AS active', [id, session]);
+    return row?.active === true;
+  }
+  const sql = newClient();
   try {
     const [row] = await sql.unsafe<{ active: boolean }[]>(
       'SELECT splitdvide_private.active_session($1::uuid, $2::uuid) AS active', [id, session]);
@@ -53,21 +72,21 @@ function storeDatabase(): Database {
   const connection = (sql: Pick<ReturnType<typeof postgres>, 'unsafe'>): Connection => ({
     query: (text, params) => sql.unsafe(text, params as never),
   });
+  async function run<T>(fn: (sql: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
+    const current = requestClient.getStore();
+    if (current) return fn(current);
+    const sql = newClient();
+    try { return await fn(sql); }
+    finally { await close(sql); }
+  }
   return {
-    async query(text, params) {
-      const sql = client();
-      try { return await sql.unsafe(text, params as never); }
-      finally { await close(sql); }
-    },
-    async transaction(fn) {
-      const sql = client();
-      try {
-        const out = await sql.begin('isolation level read committed', async tx => ({
-          result: await fn(connection(tx)),
-        }));
-        return out.result;
-      } finally { await close(sql); }
-    },
+    query: (text, params) => run(sql => sql.unsafe(text, params as never)),
+    transaction: fn => run(async sql => {
+      const out = await sql.begin('isolation level read committed', async tx => ({
+        result: await fn(connection(tx)),
+      }));
+      return out.result;
+    }),
   };
 }
 
@@ -84,5 +103,5 @@ export function getScheduleStore() {
 }
 
 export function runScheduledReminders() {
-  return runReminderJob(storeDatabase());
+  return withRequestDatabase(() => runReminderJob(storeDatabase()));
 }

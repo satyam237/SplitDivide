@@ -13,6 +13,7 @@ const messages = {
   invalid: 'Check the details and try again.',
   disabled: 'This feature isn’t enabled on this server yet.',
   shared: 'Leave shared groups before deleting your account.',
+  limited: 'Too many attempts. Please wait a moment and try again.',
   unavailable: 'Couldn’t reach shared sync. Please try again.',
 };
 
@@ -35,6 +36,7 @@ export function createSharedClient(accountId: string, token: () => string | null
     }
     if (response.status === 400) throw new SyncError('invalid');
     if (response.status === 403) throw new SyncError('forbidden');
+    if (response.status === 429) throw new SyncError('limited');
     if (response.status === 409) {
       const body = await response.json().catch(() => undefined) as { code?: string } | undefined;
       throw new SyncError(body?.code === 'shared' ? 'shared' : 'conflict');

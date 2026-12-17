@@ -32,7 +32,7 @@ beforeAll(async () => {
 }, 30_000);
 afterAll(async () => { await db?.close(); });
 beforeEach(async () => {
-  await db.exec('RESET ROLE; TRUNCATE splitdvide_private.accounts, splitdvide_private.groups CASCADE; SET ROLE splitdvide_runtime');
+  await db.exec('RESET ROLE; TRUNCATE splitdvide_private.accounts, splitdvide_private.groups, splitdvide_private.rate_limits CASCADE; SET ROLE splitdvide_runtime');
 });
 
 async function directory(account: Account) {
@@ -110,6 +110,12 @@ describe('shared social privacy and delivery with the restricted runtime role', 
     expect(thread).toMatchObject({ peerId: guestDirectory.selfId, messages: [] });
     await expect(social(outsider, { type: 'conversation', peerId: guestDirectory.selfId }))
       .rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('rate limits repeated friend invite creation', async () => {
+    await social(owner, { type: 'directory' });
+    for (let i = 0; i < 10; i += 1) await social(owner, { type: 'friendInvite' });
+    await expect(social(owner, { type: 'friendInvite' })).rejects.toMatchObject({ code: 'limited' });
   });
 
   it('binds immutable valid public keys to one account and one device', async () => {

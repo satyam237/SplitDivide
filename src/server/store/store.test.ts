@@ -45,7 +45,7 @@ afterAll(async () => { await db?.close(); });
 
 beforeEach(async () => {
   await db.exec('TRUNCATE splitdvide_private.accounts CASCADE');
-  await db.exec('TRUNCATE splitdvide_private.groups CASCADE; TRUNCATE realtime.messages, auth.sessions');
+  await db.exec('TRUNCATE splitdvide_private.groups, splitdvide_private.rate_limits CASCADE; TRUNCATE realtime.messages, auth.sessions');
 });
 
 async function startGoa() {

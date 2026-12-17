@@ -3,6 +3,7 @@ import { advanceRecurring } from '../../domain/dates';
 import { LedgerError, type Account } from '../../contracts/shared';
 import { scheduleRequestSchema, type ScheduleRequest, type ScheduleState } from '../../contracts/schedule';
 import type { Connection, Database } from './store';
+import { rateLimit } from './ratelimit';
 
 const defaults = {
   alerts: false, quietStart: 22, quietEnd: 7, cooldownMinutes: 720,
@@ -18,6 +19,7 @@ async function safe<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); }
   catch (error) {
     if (error instanceof LedgerError) throw error;
+    console.error('[schedule] operation failed', error instanceof Error ? error.name : 'unknown');
     throw new LedgerError('unavailable');
   }
 }
@@ -65,6 +67,7 @@ export function createScheduleStore(db: Database) {
       const request = parsed.data;
       return db.transaction(async tx => {
         await ensureAccount(tx, account);
+        await rateLimit(tx, 'schedule-write:' + account.id, 120, 3600);
         if (request.type === 'createRule') {
           const [member] = await tx.query<{ ok: boolean }>(`
             SELECT true AS ok FROM splitdvide_private.members
@@ -183,9 +186,11 @@ export async function runReminderJob(db: Database) {
         WHERE account_id = ANY($1::text[])
       `, [touched]);
     }
-    // Delivery log retention: old queue rows are not kept indefinitely.
+    // Delivery and rate-limit log retention: old rows are not kept indefinitely.
     await tx.query(`DELETE FROM splitdvide_private.reminder_queue
       WHERE created_at < now() - interval '90 days'`);
+    await tx.query(`DELETE FROM splitdvide_private.rate_limits
+      WHERE window_start < now() - interval '2 days'`);
     return { queued: touched.length };
   });
 }

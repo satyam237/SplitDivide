@@ -7,6 +7,7 @@ import {
 import { LedgerError, type Account } from '../../contracts/shared';
 import { privateVisibility, toPublicProfile, type AccountProfile } from '../../contracts/social';
 import type { Connection, Database } from './store';
+import { rateLimit } from './ratelimit';
 
 type Profile = { id: string; profile: AccountProfile | null };
 
@@ -194,15 +195,18 @@ export function createSocialStore(db: Database) {
         const self = await identify(tx, account);
         switch (input.type) {
           case 'register':
+            await rateLimit(tx, 'social-register:' + account.id, 30, 3600);
             await register(tx, self.id, input.device);
             return { ok: true };
           case 'profile':
+            await rateLimit(tx, 'social-profile:' + account.id, 60, 3600);
             await tx.query('UPDATE splitdvide_private.social_profiles SET profile = $2::text::jsonb WHERE id = $1',
               [self.id, JSON.stringify(input.account)]);
             return directory(tx, account.id, { ...self, profile: input.account });
           case 'directory':
             return directory(tx, account.id, self);
           case 'send':
+            await rateLimit(tx, 'social-send:' + account.id, 120, 60);
             await send(tx, await participants(tx, account.id, self.id, input.peerId, true), input.message);
             return { ok: true };
           case 'conversation': {
@@ -210,14 +214,17 @@ export function createSocialStore(db: Database) {
             return { ...thread, messages: await history(tx, self.id, input.peerId) };
           }
           case 'friendInvite':
+            await rateLimit(tx, 'friend-invite:' + account.id, 10, 86400);
             return createFriendInvite(tx, account.id);
           case 'acceptFriend':
+            await rateLimit(tx, 'friend-accept:' + account.id, 30, 3600);
             return acceptFriend(tx, account.id, self, input.token);
         }
       });
     } catch (error) {
       if (error instanceof LedgerError) throw error;
       if (error && typeof error === 'object' && 'code' in error && error.code === '42P01') throw new LedgerError('disabled');
+      console.error('[social] operation failed', error instanceof Error ? error.name : 'unknown');
       throw new LedgerError('unavailable');
     }
   };

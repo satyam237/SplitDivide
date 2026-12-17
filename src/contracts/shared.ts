@@ -19,7 +19,7 @@ export interface SharedStore {
 
 /** Translate these codes into safe API responses. Never return internal errors or raw database messages. */
 export class LedgerError extends Error {
-  constructor(public readonly code: 'forbidden' | 'conflict' | 'invalid' | 'unavailable' | 'disabled' | 'shared') {
+  constructor(public readonly code: 'forbidden' | 'conflict' | 'invalid' | 'unavailable' | 'disabled' | 'shared' | 'limited') {
     super(code);
   }
 }

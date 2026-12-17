@@ -3,6 +3,7 @@ import { MAX_ATTACHMENT_BYTES, attachmentTypes, sniffAttachmentType, type Attach
 import { ledgerSchema, personName, requestSchema, type Command, type ExpenseAttachment, type Ledger } from '../../contracts/ledger';
 import { LedgerError, type Account, type InviteTarget, type SharedStore } from '../../contracts/shared';
 import { apply } from '../../domain/apply';
+import { rateLimit } from './ratelimit';
 
 type Params = (string | number | boolean | null | Uint8Array | string[])[];
 export interface Connection {
@@ -38,6 +39,8 @@ async function safe<T>(fn: () => Promise<T>): Promise<T> {
     return await fn();
   } catch (error) {
     if (error instanceof LedgerError) throw error;
+    // Log only a bounded classification for alerting; never request data or driver messages.
+    console.error('[store] operation failed', error instanceof Error ? error.name : 'unknown');
     // Do not surface driver diagnostics, connection details, or ledger data.
     throw new LedgerError('unavailable');
   }
@@ -184,6 +187,7 @@ export function createSharedStore(db: Database): SharedStore {
           throw new LedgerError('disabled');
         }
         const savedProfile = await lockAccount(tx, actorId, profile);
+        await rateLimit(tx, 'ledger-write:' + actorId, 180, 60);
         const [replay] = await tx.query<{ matches: boolean; response: Ledger | null }>(`
           SELECT payload = $3::text::jsonb AS matches, CASE WHEN NOT EXISTS (
             SELECT 1 FROM jsonb_array_elements(response -> 'groups') AS saved(group_data)
@@ -374,6 +378,7 @@ export function createSharedStore(db: Database): SharedStore {
       const { groupId, memberId } = checkTarget(target);
       return db.transaction(async tx => {
         const revision = await lockGroup(tx, actorId, groupId, true);
+        await rateLimit(tx, 'invite:' + actorId, 30, 3600);
         const token = randomBytes(32).toString('base64url');
         const [invite] = await tx.query<{ expiresAt: Date }>(`
           INSERT INTO splitdvide_private.invites (group_id, member_id, token_hash, expires_at)
@@ -394,6 +399,7 @@ export function createSharedStore(db: Database): SharedStore {
       const { groupId, memberId } = checkTarget(target);
       await db.transaction(async tx => {
         const revision = await lockGroup(tx, actorId, groupId, true);
+        await rateLimit(tx, 'invite:' + actorId, 30, 3600);
         const [deleted] = await tx.query('DELETE FROM splitdvide_private.invites WHERE group_id = $1 AND member_id = $2 RETURNING member_id',
           [groupId, memberId]);
         if (deleted) await advanceRevision(tx, actorId, groupId, revision);
@@ -406,6 +412,7 @@ export function createSharedStore(db: Database): SharedStore {
       const hash = tokenHash(token);
       return db.transaction(async tx => {
         await lockAccount(tx, actorId, profile);
+        await rateLimit(tx, 'claim:' + actorId, 30, 3600);
         // The invite is the sole capability to lock a group before membership exists.
         const [group] = await tx.query<{ id: string; revision: number }>(`
           SELECT g.id, g.revision FROM splitdvide_private.invites i
@@ -445,6 +452,7 @@ export function createSharedStore(db: Database): SharedStore {
       return db.transaction(async tx => {
         if (!await attachmentsAvailable(tx)) throw new LedgerError('disabled');
         await lockGroup(tx, actorId, groupId, false);
+        await rateLimit(tx, 'upload:' + actorId, 30, 3600);
         const id = randomUUID();
         const [row] = await tx.query<{ id: string; name: string; mime: AttachmentType; size: number }>(`
           INSERT INTO splitdvide_private.attachments (id, group_id, uploaded_by, name, mime, size, bytes)
@@ -472,6 +480,7 @@ export function createSharedStore(db: Database): SharedStore {
     deleteAccount: account => safe(async () => {
       const { actorId } = scope(account);
       await db.transaction(async tx => {
+        await rateLimit(tx, 'delete-account:' + actorId, 5, 3600);
         // Any shared group with another active account must be left first so nobody
         // loses access to a group they still use because someone else deleted an account.
         const shared = await tx.query<{ id: string }>(`

@@ -31,7 +31,7 @@ beforeAll(async () => {
 }, 30_000);
 afterAll(async () => { await db?.close(); });
 beforeEach(async () => {
-  await db.exec('RESET ROLE; TRUNCATE splitdvide_private.accounts, splitdvide_private.groups CASCADE; SET ROLE splitdvide_runtime');
+  await db.exec('RESET ROLE; TRUNCATE splitdvide_private.accounts, splitdvide_private.groups, splitdvide_private.rate_limits CASCADE; SET ROLE splitdvide_runtime');
 });
 
 describe('account deletion', () => {

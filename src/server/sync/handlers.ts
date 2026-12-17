@@ -4,7 +4,7 @@ import { inviteRequest } from '../../contracts/sync';
 import { socialRequestSchema, type SocialRequest, type SocialResponse } from '../../contracts/messaging';
 import { scheduleRequestSchema, type ScheduleRequest, type ScheduleState } from '../../contracts/schedule';
 
-const statuses = { forbidden: 403, conflict: 409, invalid: 400, unavailable: 503, disabled: 503, shared: 409 } as const;
+const statuses = { forbidden: 403, conflict: 409, invalid: 400, unavailable: 503, disabled: 503, shared: 409, limited: 429 } as const;
 const ack = { ok: true };
 
 export type SyncDeps = {
