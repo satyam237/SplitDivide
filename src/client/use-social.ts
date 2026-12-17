@@ -19,12 +19,11 @@ export function useSocialState(client?: SocialClient) {
   });
 
   useEffect(() => {
-    if (client) return;
     function load() {
       void cache.invalidateQueries({ queryKey: key, exact: true });
     }
     function onStorage(event: StorageEvent) {
-      if (event.key === socialStorageKey || event.key === null) load();
+      if (!client && (event.key === socialStorageKey || event.key === null)) load();
     }
     window.addEventListener('storage', onStorage);
     window.addEventListener(socialChangedEvent, load);

@@ -3,7 +3,7 @@ import { attachmentMetaSchema, MAX_ATTACHMENT_BYTES, type AttachmentClient, type
 import { ledgerSchema, type WriteRequest } from '../contracts/ledger';
 import type { InviteTarget } from '../contracts/shared';
 import { issuedInvite, syncAck } from '../contracts/sync';
-import { conversationSchema, directorySchema, type SocialClient } from '../contracts/messaging';
+import { conversationSchema, directorySchema, friendInviteSchema, type SocialClient } from '../contracts/messaging';
 import { scheduleStateSchema, type ScheduleRequest, type ScheduleState } from '../contracts/schedule';
 
 const messages = {
@@ -114,6 +114,8 @@ export function createSharedClient(accountId: string, token: () => string | null
     register: async device => { await send('social', syncAck, { type: 'register', device }); },
     conversation: (peerId, signal) => send('social', conversationSchema, { type: 'conversation', peerId }, signal),
     send: async (peerId, message) => { await send('social', syncAck, { type: 'send', peerId, message }); },
+    friendInvite: () => send('social', friendInviteSchema, { type: 'friendInvite' }),
+    acceptFriend: token => send('social', directorySchema, { type: 'acceptFriend', token }),
   };
 
   async function schedule(signal?: AbortSignal): Promise<ScheduleState> {

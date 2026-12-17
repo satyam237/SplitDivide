@@ -9,7 +9,11 @@ const device = z.strictObject({
   publicKey: z.strictObject({ kty: z.literal('EC'), crv: z.literal('P-256'), x: coordinate, y: coordinate }),
 });
 const membership = z.strictObject({ groupId: z.string().min(1).max(64), memberId: z.string().min(1).max(64) });
-const peer = z.strictObject({ id, memberships: z.array(membership).min(1), profile: publicProfileSchema });
+const peer = z.strictObject({ id, memberships: z.array(membership), profile: publicProfileSchema,
+  name: z.string().min(1).max(36).optional(), friend: z.boolean().optional() });
+export const friendInviteSchema = z.strictObject({
+  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresAt: z.iso.datetime(),
+});
 export const directorySchema = z.strictObject({ selfId: id, account: accountProfileSchema, peers: z.array(peer) });
 
 // Only encrypted copies travel over the wire. Reject accidental plaintext or private-key fields.
@@ -30,6 +34,8 @@ export const socialRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('register'), device }),
   z.strictObject({ type: z.literal('conversation'), peerId: id }),
   z.strictObject({ type: z.literal('send'), peerId: id, message: outbound }),
+  z.strictObject({ type: z.literal('friendInvite') }),
+  z.strictObject({ type: z.literal('acceptFriend'), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
 ]);
 export type SocialDevice = z.infer<typeof device>;
 export type SocialPeer = z.infer<typeof peer>;
@@ -39,7 +45,7 @@ export type OutboundMessage = z.infer<typeof outbound>;
 export type StoredMessage = z.infer<typeof stored>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type SocialRequest = z.infer<typeof socialRequestSchema>;
-export type SocialResponse = Directory | Conversation | z.infer<typeof syncAck>;
+export type SocialResponse = Directory | Conversation | z.infer<typeof friendInviteSchema> | z.infer<typeof syncAck>;
 export interface SocialClient {
   accountId: string;
   directory(signal?: AbortSignal): Promise<Directory>;
@@ -47,4 +53,6 @@ export interface SocialClient {
   register(device: SocialDevice): Promise<void>;
   conversation(peerId: string, signal?: AbortSignal): Promise<Conversation>;
   send(peerId: string, message: OutboundMessage): Promise<void>;
+  friendInvite(): Promise<{ token: string; expiresAt: string }>;
+  acceptFriend(token: string): Promise<Directory>;
 }

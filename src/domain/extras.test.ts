@@ -74,6 +74,12 @@ describe('natural language drafts, receipt items and CSV', () => {
       amount: 120_000, description: 'cab', payerName: 'Satyam', includesEveryone: true,
     });
     expect(parseNaturalExpense('lunch with Priya').amount).toBeNull();
+    expect(parseNaturalExpense('Rahul paid ₹940 for coffee, split with Me 50%, Him 25%, Ayan 10% and Harsh 15%')).toEqual({
+      amount: 94_000, description: 'coffee', payerName: 'Rahul',
+      participants: ['Me', 'Him', 'Ayan', 'Harsh'], percentages: [50, 25, 10, 15], includesEveryone: false,
+    });
+    expect(parseNaturalExpense('Rahul paid 940 for coffee, to be split equally among Me, Him, Ayan and Harsh!'))
+      .toMatchObject({ amount: 94_000, description: 'coffee', participants: ['Me', 'Him', 'Ayan', 'Harsh'] });
   });
 
   it('extracts labelled receipt totals and item lines separately', () => {

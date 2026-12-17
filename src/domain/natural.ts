@@ -5,12 +5,24 @@ export type NaturalDraft = {
   amount: number | null;
   payerName: string | null;
   participants: string[] | null;
+  percentages?: (number | null)[];
   includesEveryone: boolean;
 };
 
 function cleanName(value: string) {
-  return value.replace(/^[,;:]+|[,;:]+$/g, '').replace(/\s+(?:for|split|equally|and|with|between|among)\b.*$/i, '')
+  return value.normalize('NFKC').replace(/^[,;:]+|[,;:]+$/g, '')
+    .replace(/\s+(?:for|split|equally|and|with|between|among)\b.*$/i, '')
     .replace(/^and\s+/i, '').replace(/[.!?]+$/, '').trim().slice(0, 36);
+}
+
+function parseParticipant(raw: string) {
+  let text = raw.trim().replace(/[.!?]+$/, '').trim();
+  let percent: number | null = null;
+  const trailing = /^(.*?)\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*$/i.exec(text);
+  const leading = /^(\d+(?:\.\d+)?)\s*(?:%|percent|pct)\s*[:\-]?\s*(.+)$/i.exec(text);
+  if (trailing) { text = trailing[1]; percent = Number(trailing[2]); }
+  else if (leading) { percent = Number(leading[1]); text = leading[2]; }
+  return { name: cleanName(text), percent };
 }
 
 /** Parse a sentence into an editable draft. It never saves or infers a missing amount. */
@@ -27,8 +39,15 @@ export function parseNaturalExpense(text: string): NaturalDraft {
   const split = /\b(?:split\s+)?(?:with|between|among)\s+(.+)$/i.exec(input);
   const tail = split?.[1]?.trim() ?? '';
   const includesEveryone = /\b(?:everyone|everybody|all)\b/i.test(tail);
-  const participants = split
-    ? tail.split(/\s*,\s*|\s+and\s+|\s*&\s*/i).map(cleanName).filter(Boolean)
-    : null;
-  return { description, amount, payerName, participants: participants?.length ? participants : null, includesEveryone };
+  const rawTokens = tail.split(/\s*,\s*|\s+and\s+|\s*&\s*/i).map(token => token.trim()).filter(Boolean);
+  const parsed = rawTokens.map(parseParticipant).filter(token => token.name);
+  const participants = parsed.map(token => token.name);
+  const percentages = parsed.map(token => token.percent);
+  const hasPercentages = percentages.some(value => value !== null);
+  return {
+    description, amount, payerName,
+    participants: participants.length ? participants : null,
+    ...(hasPercentages ? { percentages } : {}),
+    includesEveryone,
+  };
 }

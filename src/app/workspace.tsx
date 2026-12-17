@@ -28,6 +28,7 @@ import { GroupList, Summary } from '../features/home/overview';
 import { PersonalForm, DeleteRecord } from '../features/personal/form';
 import { PersonalLedger, RecordDetail } from '../features/personal/ledger';
 import { ScheduleAlerts } from '../features/schedule';
+import { AcceptFriendInvite, useFriendInviteLink } from '../features/social/friend-invite';
 import { Avatar, Logo, Sheet, warmSheet, who } from '../ui/elements';
 import { Form } from '../ui/form';
 
@@ -64,10 +65,12 @@ type Modal = { kind: 'New group' | 'Account' | 'Remove sample groups' }
   | { kind: 'Edit record'; entry: PersonalEntry }
   | { kind: 'Delete record'; entry: PersonalEntry };
 
-function Frame({ children, view, add, addLabel, profile, shared }: {
-  children: ReactNode; view: string; add?: () => void; addLabel: string;
+function Frame({ children, view, contentKey, add, addLabel, profile, shared }: {
+  children: ReactNode; view: string; contentKey: string; add?: () => void; addLabel: string;
   profile: string; shared: boolean;
 }) {
+  const profileHref = view === 'you' ? '/' : '/?view=you';
+  const profileLabel = view === 'you' ? 'Back to home' : shared ? 'Shared profile' : 'Local profile';
   return <div className="shell">
     <a className="skip" href="#content">Skip to content</a>
     <aside className="sidebar">
@@ -76,10 +79,10 @@ function Frame({ children, view, add, addLabel, profile, shared }: {
         <Link key={id} href={href} aria-current={view === id ? 'page' : undefined}><Icon size={21}/>{label}</Link>)}
         <button className="quick-add" onPointerEnter={warmSheet} onFocus={warmSheet} aria-label={addLabel} disabled={!add} onClick={add}><Plus size={27}/></button>
       </nav>
-      <Link href="/?view=you" aria-label={shared ? 'Shared profile' : 'Local profile'} className="profile"><Avatar name={profile}/><span className="row-content"><strong>{profile}</strong><small>{shared ? 'Shared groups' : 'Local preview'}</small></span><ChevronRight size={17}/></Link>
+      <Link href={profileHref} aria-label={profileLabel} className="profile"><Avatar name={profile}/><span className="row-content"><strong>{profile}</strong><small>{shared ? 'Shared groups' : 'Local preview'}</small></span><ChevronRight size={17}/></Link>
     </aside>
-    <header className="mobile-head"><Link href="/"><Logo/></Link><Link aria-label={shared ? 'Shared profile' : 'Local profile'} href="/?view=you"><Avatar name={profile}/></Link></header>
-    <main id="content">{children}</main>
+    <header className="mobile-head"><Link href="/"><Logo/></Link><Link aria-label={profileLabel} href={profileHref}><Avatar name={profile}/></Link></header>
+    <main id="content" key={contentKey} className="page-enter">{children}</main>
   </div>;
 }
 
@@ -92,6 +95,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
     id => router.push(`/?group=${id}`), shared, provider);
   const [requestedModal, open] = useState<Modal | null>(null);
   const token = useInviteLink();
+  const friendToken = useFriendInviteLink();
   useEffect(() => {
     if (!shared) return;
     // Register before anyone opens a conversation so peers can send while we're away.
@@ -138,7 +142,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
   const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
 
   const addLabel = page.id === 'personal' ? 'Add record' : groups.length ? 'Add expense' : 'New group';
-  return <Frame view={page.id} profile={profile} add={personalUnavailable ? undefined : add} addLabel={addLabel} shared={!!shared}>
+  const contentKey = `${page.id}:${group?.id ?? ''}:${tab ?? ''}:${friendKey}`;
+  return <Frame view={page.id} contentKey={contentKey} profile={profile} add={personalUnavailable ? undefined : add} addLabel={addLabel} shared={!!shared}>
     <ScheduleAlerts groups={groups} personal={query.data.personal} accountId={shared?.accountId} client={shared}/>
     {shared && (query.isError || syncStatus === 'failed' || offline || pending > 0 || queueError) && <div className="notice" role="status">
       {query.isError ? 'Couldn’t refresh. Showing the last confirmed ledger.'
@@ -221,6 +226,9 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
     </>}
     {shared && token && <ClaimInvite key={token} client={shared} token={token} joined={() => {
       clearInviteLink(); open(null); refresh(); router.replace('/?view=groups');
+    }}/>}
+    {shared && friendToken && !token && <AcceptFriendInvite key={friendToken} client={shared.social} token={friendToken} joined={() => {
+      open(null); router.replace('/?view=social&tab=friends');
     }}/>}
     {modal && !(shared && token) && <Sheet key={modal.kind} title={modal.kind} busy={saving} close={() => open(null)}>
       {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} shared={!!shared}/>}

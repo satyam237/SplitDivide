@@ -85,6 +85,15 @@ export function SharedWorkspace({ Workspace }: {
     return () => { active = false; unsubscribe?.(); clear(); };
   }, [attempt]);
 
+  useEffect(() => {
+    // Preserve a friend referral across an auth redirect in this tab so it can be
+    // accepted immediately after the new account finishes setting up.
+    const friend = new URLSearchParams(location.hash.slice(1)).get('friend');
+    if (friend && /^[A-Za-z0-9_-]{43}$/.test(friend)) {
+      try { sessionStorage.setItem('splitdvide:friend-invite', friend); } catch { /* Storage can be disabled. */ }
+    }
+  }, []);
+
   async function logOut() {
     // Clear private data synchronously, even if the provider is unavailable.
     if (!state || ending.current) return;

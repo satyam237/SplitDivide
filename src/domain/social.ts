@@ -42,7 +42,7 @@ export function listSharedFriends(groups: Group[], peers: SocialPeer[]): Profile
   const friends: ProfileFriend[] = [];
   for (const peer of peers) {
     const common: Group[] = [];
-    let name = '';
+    let name = peer.name ?? '';
     for (const { groupId, memberId } of peer.memberships) {
       const group = byId.get(groupId);
       if (!group || group.viewerId === memberId) continue;
@@ -51,7 +51,9 @@ export function listSharedFriends(groups: Group[], peers: SocialPeer[]): Profile
       name ||= member.name;
       common.push(group);
     }
-    if (common.length) friends.push({ key: peer.id, name, groups: common, profile: peer.profile });
+    if (common.length || peer.friend) {
+      friends.push({ key: peer.id, name: name || 'Friend', groups: common, profile: peer.profile });
+    }
   }
   return friends.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.key.localeCompare(b.key));
 }

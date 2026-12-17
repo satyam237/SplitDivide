@@ -91,6 +91,27 @@ describe('shared social privacy and delivery with the restricted runtime role', 
     expect(JSON.stringify(await directory(owner))).not.toContain(account.username);
   });
 
+  it('creates single-use friend referral links and allows direct friends to chat without a shared group', async () => {
+    await social(owner, { type: 'directory' });
+    const guestDirectory = await social(guest, { type: 'directory' }) as Directory;
+    const invite = await social(owner, { type: 'friendInvite' }) as { token: string; expiresAt: string };
+    expect(invite.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(new Date(invite.expiresAt).getTime()).toBeGreaterThan(Date.now());
+    const accepted = await social(guest, { type: 'acceptFriend', token: invite.token }) as Directory;
+    expect(accepted.peers).toHaveLength(1);
+    expect(accepted.peers[0]).toMatchObject({ name: 'Satyam', friend: true, memberships: [] });
+    await expect(social(guest, { type: 'acceptFriend', token: invite.token })).rejects.toMatchObject({ code: 'forbidden' });
+    const ownerView = await directory(owner);
+    expect(ownerView.peers).toHaveLength(1);
+    expect(ownerView.peers[0]).toMatchObject({ name: 'Rahul', friend: true, memberships: [] });
+    const outsiderView = await directory(outsider);
+    expect(outsiderView.peers).toEqual([]);
+    const thread = await social(owner, { type: 'conversation', peerId: guestDirectory.selfId });
+    expect(thread).toMatchObject({ peerId: guestDirectory.selfId, messages: [] });
+    await expect(social(outsider, { type: 'conversation', peerId: guestDirectory.selfId }))
+      .rejects.toMatchObject({ code: 'forbidden' });
+  });
+
   it('binds immutable valid public keys to one account and one device', async () => {
     const key = await register(owner);
     await expect(social(owner, { type: 'register', device: key })).resolves.toEqual({ ok: true });

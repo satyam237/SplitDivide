@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import { personName } from '../../contracts/ledger';
 import {
   socialRequestSchema, type Conversation, type Directory, type OutboundMessage, type SocialDevice,
@@ -26,27 +27,70 @@ function profileOrDefault(profile: AccountProfile | null): AccountProfile {
 }
 
 async function directory(tx: Connection, accountId: string, self: Profile): Promise<Directory> {
-  const rows = await tx.query<Profile & { memberships: SocialPeer['memberships'] }>(`
-    SELECT p.id, p.profile,
-           jsonb_agg(jsonb_build_object('groupId', other.group_id, 'memberId', other.id)
-                     ORDER BY other.group_id) AS memberships
-    FROM splitdvide_private.members mine
-    JOIN splitdvide_private.members other ON other.group_id = mine.group_id AND other.account_id <> mine.account_id
-    JOIN splitdvide_private.social_profiles p ON p.account_id = other.account_id
-    WHERE mine.account_id = $1 AND mine.removed_at IS NULL AND other.removed_at IS NULL
-    GROUP BY p.id ORDER BY p.id
+  const rows = await tx.query<Profile & {
+    name: string; memberships: SocialPeer['memberships']; friend: boolean;
+  }>(`
+    WITH peers AS (
+      SELECT p.id, p.profile, a.profile AS name,
+        (SELECT COALESCE(jsonb_agg(jsonb_build_object('groupId', other.group_id, 'memberId', other.id)
+                                  ORDER BY other.group_id), '[]'::jsonb)
+         FROM splitdvide_private.members mine
+         JOIN splitdvide_private.members other ON other.group_id = mine.group_id
+           AND other.account_id = a.id AND other.removed_at IS NULL
+         WHERE mine.account_id = $1 AND mine.removed_at IS NULL) AS memberships,
+        EXISTS (
+          SELECT 1 FROM splitdvide_private.friendships f
+          WHERE (f.account_a = $1 AND f.account_b = a.id) OR (f.account_b = $1 AND f.account_a = a.id)
+        ) AS friend
+      FROM splitdvide_private.accounts a
+      JOIN splitdvide_private.social_profiles p ON p.account_id = a.id
+      WHERE a.id <> $1
+    )
+    SELECT id, name, profile, memberships, friend FROM peers
+    WHERE friend = true OR jsonb_array_length(memberships) > 0
+    ORDER BY id
   `, [accountId]);
   return {
     selfId: self.id, account: profileOrDefault(self.profile),
-    peers: rows.map(({ id, memberships, profile }) => {
+    peers: rows.map(({ id, name, memberships, friend, profile }) => {
       const visible = toPublicProfile(profileOrDefault(profile));
       // Preserve the existing "Private" badge without exposing the underlying value.
       for (const field of ['username', 'email', 'phone'] as const) {
         if (visible.visibility[field] !== 'public') visible[field] = '';
       }
-      return { id, memberships, profile: visible };
+      return { id, name, memberships, profile: visible, ...(friend ? { friend: true } : {}) };
     }),
   };
+}
+
+async function createFriendInvite(tx: Connection, accountId: string) {
+  const token = randomBytes(32).toString('base64url');
+  const hash = createHash('sha256').update(token).digest('hex');
+  // One fresh link per account keeps leaked old referral links from accumulating.
+  await tx.query('DELETE FROM splitdvide_private.friend_invites WHERE inviter_id = $1 OR expires_at <= clock_timestamp()',
+    [accountId]);
+  const [row] = await tx.query<{ expiresAt: Date }>(`
+    INSERT INTO splitdvide_private.friend_invites (token_hash, inviter_id, expires_at)
+    VALUES ($1, $2, clock_timestamp() + interval '7 days')
+    RETURNING expires_at AS "expiresAt"
+  `, [hash, accountId]);
+  return { token, expiresAt: row.expiresAt.toISOString() };
+}
+
+async function acceptFriend(tx: Connection, accountId: string, self: Profile, token: string) {
+  const hash = createHash('sha256').update(token).digest('hex');
+  const [invite] = await tx.query<{ inviterId: string }>(`
+    SELECT inviter_id AS "inviterId" FROM splitdvide_private.friend_invites
+    WHERE token_hash = $1 AND expires_at > clock_timestamp() FOR UPDATE
+  `, [hash]);
+  if (!invite || invite.inviterId === accountId) throw new LedgerError('forbidden');
+  const [accountA, accountB] = [accountId, invite.inviterId].sort();
+  await tx.query(`
+    INSERT INTO splitdvide_private.friendships (account_a, account_b) VALUES ($1, $2)
+    ON CONFLICT DO NOTHING
+  `, [accountA, accountB]);
+  await tx.query('DELETE FROM splitdvide_private.friend_invites WHERE token_hash = $1', [hash]);
+  return directory(tx, accountId, self);
 }
 
 async function register(tx: Connection, selfId: string, device: SocialDevice) {
@@ -75,11 +119,19 @@ async function participants(tx: Connection, accountId: string, selfId: string, p
   // Hold the claimed slots until commit. Knowing a peer ID, sharing a name or
   // having been in the same group previously is never sufficient.
   const allowed = await tx.query(`
-    SELECT 1 FROM splitdvide_private.members mine
-    JOIN splitdvide_private.members other ON mine.group_id = other.group_id AND other.account_id <> mine.account_id
-    JOIN splitdvide_private.social_profiles peer ON peer.account_id = other.account_id
-    WHERE mine.account_id = $1 AND mine.removed_at IS NULL AND other.removed_at IS NULL AND peer.id = $2
-    LIMIT 1 FOR SHARE OF mine, other
+    SELECT 1 FROM splitdvide_private.social_profiles mine
+    JOIN splitdvide_private.social_profiles peer ON peer.id = $2
+    WHERE mine.account_id = $1 AND peer.id <> mine.id AND (
+      EXISTS (
+        SELECT 1 FROM splitdvide_private.members us
+        JOIN splitdvide_private.members them ON them.group_id = us.group_id AND them.account_id = peer.account_id
+        WHERE us.account_id = $1 AND us.removed_at IS NULL AND them.removed_at IS NULL
+      ) OR EXISTS (
+        SELECT 1 FROM splitdvide_private.friendships f
+        WHERE (f.account_a = $1 AND f.account_b = peer.account_id)
+           OR (f.account_b = $1 AND f.account_a = peer.account_id)
+      )
+    ) LIMIT 1
   `, [accountId, peerId]);
   if (!allowed.length) throw new LedgerError('forbidden');
   // Stable lock order avoids A -> B and B -> A deadlocks. Device registration
@@ -157,6 +209,10 @@ export function createSocialStore(db: Database) {
             const thread = await participants(tx, account.id, self.id, input.peerId, false);
             return { ...thread, messages: await history(tx, self.id, input.peerId) };
           }
+          case 'friendInvite':
+            return createFriendInvite(tx, account.id);
+          case 'acceptFriend':
+            return acceptFriend(tx, account.id, self, input.token);
         }
       });
     } catch (error) {

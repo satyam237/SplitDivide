@@ -42,6 +42,10 @@ function weight(text: string): number | null {
 
 const asText = (paise: number) => String(paise / 100);
 const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+const selfWords = new Set(['me', 'i', 'myself', 'my', 'mine', 'you', 'yourself', 'your', 'yours']);
+const thirdPersonWords = new Set(['him', 'his', 'he', 'himself', 'her', 'hers', 'she', 'herself',
+  'them', 'they', 'their', 'themselves']);
+const prettyName = (value: string) => value ? value[0].toLocaleUpperCase() + value.slice(1) : value;
 
 type GuestDraft = { id: string; name: string; amount: string };
 
@@ -193,30 +197,102 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
     if (draft.amount !== null) changeAmount(asText(draft.amount));
     if (draft.description) setDescription(draft.description);
     const names = new Map(active.map(member => [normalize(member.name), member.id]));
-    let resolvedPayer = effectivePayerId;
+    let payerMemberId: string | null = null;
+    let payerWarning = '';
     if (draft.payerName) {
-      const match = names.get(normalize(draft.payerName));
-      if (match) { resolvedPayer = match; setPayerMode(false); setPayer(match); }
-    }
-    let nextIncluded = included;
-    const unmatched: string[] = [];
-    if (draft.includesEveryone) nextIncluded = active.map(member => member.id);
-    else if (draft.participants) {
-      const matched: string[] = [];
-      for (const name of draft.participants) {
-        const match = names.get(normalize(name));
-        if (match) { if (!matched.includes(match)) matched.push(match); }
-        else unmatched.push(name);
+      const key = normalize(draft.payerName);
+      const match = selfWords.has(key) ? group.viewerId : names.get(key);
+      if (match && active.some(member => member.id === match)) {
+        payerMemberId = match;
+        setPayerMode(false);
+        setPayer(match);
+      } else {
+        payerWarning = `Couldn’t match payer “${draft.payerName}”. Choose who paid manually.`;
       }
-      if (resolvedPayer && active.some(member => member.id === resolvedPayer) && !matched.includes(resolvedPayer)) {
-        matched.push(resolvedPayer);
-      }
-      if (matched.length) nextIncluded = matched;
     }
-    if (nextIncluded !== included) setIncluded(nextIncluded);
-    if (draft.amount === null) setNaturalNote('Add an amount — it wasn’t clear from that sentence.');
-    else if (unmatched.length) setNaturalNote(`Draft ready. Couldn’t match: ${unmatched.join(', ')}. Select them manually if needed.`);
-    else setNaturalNote('Draft ready. Review the amount, people and split before saving.');
+    // Third-person pronouns refer back to the last named person (the payer in
+    // “Rahul paid …, split among me, him, Ayan and Harsh”), never to the viewer.
+    let lastNamedId: string | null = payerMemberId && payerMemberId !== group.viewerId ? payerMemberId : payerMemberId;
+    const thirdTarget = () => lastNamedId && lastNamedId !== group.viewerId
+      ? lastNamedId : payerMemberId && payerMemberId !== group.viewerId ? payerMemberId : null;
+
+    type ResolvedParticipant = { memberId?: string; guestName?: string; percent: number | null; index: number };
+    const resolved: ResolvedParticipant[] = [];
+    const addMember = (memberId: string, percent: number | null = null) => {
+      if (!resolved.some(entry => entry.memberId === memberId)) resolved.push({ memberId, percent, index: resolved.length });
+    };
+    if (draft.includesEveryone) {
+      for (const member of active) addMember(member.id);
+    } else if (draft.participants) {
+      draft.participants.forEach((raw, index) => {
+        const key = normalize(raw);
+        const percent = draft.percentages?.[index] ?? null;
+        if (selfWords.has(key)) { addMember(group.viewerId, percent); return; }
+        if (thirdPersonWords.has(key)) {
+          const target = thirdTarget();
+          if (target) { addMember(target, percent); return; }
+          resolved.push({ guestName: prettyName(raw), percent, index });
+          return;
+        }
+        const match = names.get(key);
+        if (match) {
+          addMember(match, percent);
+          if (match !== group.viewerId) lastNamedId = match;
+        } else {
+          resolved.push({ guestName: prettyName(raw), percent, index });
+        }
+      });
+      if (payerMemberId && active.some(member => member.id === payerMemberId)) addMember(payerMemberId);
+    }
+    const nextIncluded = resolved.flatMap(entry => entry.memberId ? [entry.memberId] : []);
+    const nextGuests = resolved.flatMap(entry => entry.guestName
+      ? [{ id: crypto.randomUUID(), name: entry.guestName, amount: '' }] : []);
+    const hasPercentages = resolved.some(entry => entry.percent !== null);
+    const notes: string[] = [];
+    if (payerWarning) notes.push(payerWarning);
+    if (nextGuests.length) notes.push(`Added as one-off: ${nextGuests.map(person => person.name).join(', ')}.`);
+
+    if (hasPercentages && draft.amount !== null && resolved.length) {
+      const known = resolved.reduce((sum, entry) => sum + Math.max(0, entry.percent ?? 0), 0);
+      const missing = resolved.filter(entry => entry.percent === null).length;
+      const remaining = Math.max(0, 100 - known);
+      const weights = resolved.map((entry, index) => {
+        const value = entry.percent ?? (missing ? remaining / missing : 0);
+        return { memberId: `p${index}`, weight: Math.max(0, Math.round(value * 100)) };
+      });
+      const totalWeight = weights.reduce((sum, part) => sum + part.weight, 0);
+      if (totalWeight > 0) {
+        const amounts = splitWeighted(draft.amount, weights);
+        const amountsById = new Map(amounts.map(part => [part.memberId, part.amount]));
+        const memberShares: Record<string, string> = {};
+        const guestShares = new Map<string, string>();
+        resolved.forEach((entry, index) => {
+          const value = amountsById.get(`p${index}`) ?? 0;
+          if (entry.memberId) memberShares[entry.memberId] = asText(value);
+          if (entry.guestName) guestShares.set(entry.guestName, asText(value));
+        });
+        setMethod('exact');
+        setDerived(null);
+        setIncluded(nextIncluded);
+        setCustom(memberShares);
+        setGuests(nextGuests.map(person => ({ ...person, amount: guestShares.get(person.name) ?? '0' })));
+        if (Math.abs(known - 100) > 0.001 && !missing) notes.push('Percentages didn’t total 100%, so amounts were scaled to the bill.');
+        else if (missing) notes.push('People without a percentage shared the remaining percentage.');
+        notes.push('Applied percentages as exact amounts. Review before saving.');
+      } else {
+        setMethod('equal'); setIncluded(nextIncluded); setGuests(nextGuests); setCustom({}); setDerived(null);
+      }
+    } else if (resolved.length || draft.includesEveryone) {
+      setMethod('equal');
+      setDerived(null);
+      setCustom({});
+      setIncluded(nextIncluded);
+      setGuests(nextGuests);
+      if (hasPercentages && draft.amount === null) notes.push('Add an amount to calculate the percentages.');
+    }
+    if (draft.amount === null) notes.unshift('Add an amount — it wasn’t clear from that sentence.');
+    if (!notes.length) notes.push('Draft ready. Review the amount, people and split before saving.');
+    setNaturalNote(notes.join(' '));
   }
 
   function firstPayer() {
