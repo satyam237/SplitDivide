@@ -12,7 +12,7 @@ import { SignIn } from './index';
 type Scope = { key: number; token: string | null; client: SharedClient; cache: QueryClient; hasEmail: boolean };
 
 export function SharedWorkspace({ Workspace }: {
-  Workspace: ComponentType<{ shared: SharedClient; provider: SupabaseClient; logOut: () => Promise<void>; hasEmail: boolean }>;
+  Workspace: ComponentType<{ shared: SharedClient; provider: SupabaseClient; logOut: (everywhere?: boolean) => Promise<void>; hasEmail: boolean }>;
 }) {
   const [state, setState] = useState<{ provider: SupabaseClient; scope: Scope | null }>();
   const [problem, setProblem] = useState('');
@@ -94,7 +94,7 @@ export function SharedWorkspace({ Workspace }: {
     }
   }, []);
 
-  async function logOut() {
+  async function logOut(everywhere = false) {
     // Clear private data synchronously, even if the provider is unavailable.
     if (!state || ending.current) return;
     ending.current = true;
@@ -103,7 +103,7 @@ export function SharedWorkspace({ Workspace }: {
     setState({ ...state, scope: null });
     setSigningOut(true);
     setProblem('');
-    try { await signOut(); }
+    try { await signOut(everywhere); }
     catch { setProblem('Shared data was cleared here, but sign-out didn’t finish. Retry sign-out.'); }
     finally { ending.current = false; setSigningOut(false); }
   }

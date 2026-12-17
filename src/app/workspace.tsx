@@ -87,7 +87,7 @@ function Frame({ children, view, contentKey, add, addLabel, profile, shared }: {
 }
 
 function Workspace({ shared, provider, logOut, hasEmail }: {
-  shared?: SharedClient; provider?: SupabaseClient; logOut?: () => Promise<void>; hasEmail?: boolean;
+  shared?: SharedClient; provider?: SupabaseClient; logOut?: (everywhere?: boolean) => Promise<void>; hasEmail?: boolean;
 }) {
   const params = useSearchParams();
   const router = useRouter();
@@ -182,6 +182,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
         {shared ? <><p>Your groups sync to signed-in devices. Only linked members can see a shared group.</p>
           {hasEmail && <PasswordSettings/>}
           <button className="secondary" onClick={() => void logOut?.()}>Sign out</button>
+          <button className="secondary" onClick={() => void logOut?.(true)}>Sign out everywhere</button>
           <button className="secondary danger" onClick={() => open({ kind: 'Delete account' })}>Delete account</button></> : <>
           <p>Changes stay in this browser. There’s no sign-in or sharing yet. Clearing site data will erase your changes.</p>
           {groups.some(g => g.sample) && <button className="secondary" onClick={() => open({ kind: 'Remove sample groups' })}>Remove sample groups</button>}

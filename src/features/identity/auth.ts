@@ -144,11 +144,11 @@ export async function verifyCode(destination: string, token: string, sms = false
   } catch { return false; }
 }
 
-/** End only this browser session. */
-export async function signOut(): Promise<void> {
+/** End this browser session, or every signed-in session for this account. */
+export async function signOut(everywhere = false): Promise<void> {
   try {
     const { auth } = await browserClient();
-    const { error } = await auth.signOut({ scope: 'local' });
+    const { error } = await auth.signOut({ scope: everywhere ? 'global' : 'local' });
     if (!error) return;
   } catch {
     // Never pass through private provider/session errors.

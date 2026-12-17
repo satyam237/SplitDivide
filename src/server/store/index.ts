@@ -7,7 +7,8 @@ import { createSocialStore } from './social';
 import { createScheduleStore, runReminderJob } from './schedule';
 
 let sharedStore: SharedStore | undefined;
-const requestClient = new AsyncLocalStorage<ReturnType<typeof postgres>>();
+type RequestConnection = { sql?: ReturnType<typeof postgres> };
+const requestClient = new AsyncLocalStorage<RequestConnection>();
 
 function config() {
   const url = process.env.DATABASE_URL;
@@ -45,17 +46,22 @@ async function close(sql: ReturnType<typeof postgres>) {
  */
 export async function withRequestDatabase<T>(run: () => Promise<T>): Promise<T> {
   if (requestClient.getStore()) return run();
-  const sql = newClient();
-  return requestClient.run(sql, async () => {
+  const holder: RequestConnection = {};
+  return requestClient.run(holder, async () => {
     try { return await run(); }
-    finally { await close(sql); }
+    finally { if (holder.sql) await close(holder.sql); }
   });
 }
 
+function requestSql(holder: RequestConnection) {
+  if (!holder.sql) holder.sql = newClient();
+  return holder.sql;
+}
+
 export async function activeSession(id: string, session: string) {
-  const current = requestClient.getStore();
-  if (current) {
-    const [row] = await current.unsafe<{ active: boolean }[]>(
+  const holder = requestClient.getStore();
+  if (holder) {
+    const [row] = await requestSql(holder).unsafe<{ active: boolean }[]>(
       'SELECT splitdvide_private.active_session($1::uuid, $2::uuid) AS active', [id, session]);
     return row?.active === true;
   }
@@ -73,8 +79,8 @@ function storeDatabase(): Database {
     query: (text, params) => sql.unsafe(text, params as never),
   });
   async function run<T>(fn: (sql: ReturnType<typeof postgres>) => Promise<T>): Promise<T> {
-    const current = requestClient.getStore();
-    if (current) return fn(current);
+    const holder = requestClient.getStore();
+    if (holder) return fn(requestSql(holder));
     const sql = newClient();
     try { return await fn(sql); }
     finally { await close(sql); }

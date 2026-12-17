@@ -16,7 +16,7 @@ const config: NextConfig = {
         { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains' },
         { key: 'Cross-Origin-Opener-Policy', value: 'same-origin' },
         { key: 'X-Permitted-Cross-Domain-Policies', value: 'none' },
-        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests" },
+        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'" },
       ],
     }];
   },
