@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useState, type ReactNode } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { SharedClient } from '../client/shared';
@@ -99,6 +99,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
   const [requestedModal, open] = useState<Modal | null>(null);
   const token = useInviteLink();
   const friendToken = useFriendInviteLink();
+  const [friendAlreadyAdded, setFriendAlreadyAdded] = useState(false);
+  const showFriendAlreadyAdded = useCallback(() => setFriendAlreadyAdded(true), []);
   useEffect(() => {
     if (!shared) return;
     // Register before anyone opens a conversation so peers can send while we're away.
@@ -149,6 +151,10 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
   return <Frame view={page.id} contentKey={contentKey} profile={profile} add={personalUnavailable ? undefined : add} addLabel={addLabel} shared={!!shared}>
     <ScheduleAlerts groups={groups} personal={query.data.personal} accountId={shared?.accountId} client={shared}/>
     <ExpenseUpdates groups={groups} inspect={inspect} all={page.id === 'activity'}/>
+    {shared && friendAlreadyAdded && !friendToken && <div className="notice">
+      <span role="status">Friend already added.</span>
+      <button className="text-action" onClick={() => setFriendAlreadyAdded(false)}>Dismiss</button>
+    </div>}
     {shared && (query.isError || syncStatus === 'failed' || offline || pending > 0 || queueError) && <div className="notice" role="status">
       {query.isError ? 'Couldn’t refresh. Showing the last confirmed ledger.'
         : offline ? 'Offline. Showing the last confirmed ledger.' : null}
@@ -238,9 +244,10 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
     {shared && token && <ClaimInvite key={token} client={shared} token={token} joined={() => {
       clearInviteLink(); open(null); refresh(); router.replace('/?view=groups');
     }}/>}
-    {shared && friendToken && !token && <AcceptFriendInvite key={friendToken} client={shared.social} token={friendToken} joined={() => {
-      open(null); router.replace('/?view=social&tab=friends');
-    }}/>}
+    {shared && friendToken && !token && <AcceptFriendInvite key={friendToken} client={shared.social} token={friendToken}
+      alreadyAdded={showFriendAlreadyAdded} joined={() => {
+        setFriendAlreadyAdded(false); open(null); router.replace('/?view=social&tab=friends');
+      }}/>}
     {modal && !(shared && token) && <Sheet key={modal.kind} title={modal.kind} busy={saving} close={() => open(null)}>
       {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} groups={groups} client={shared?.social}/>}
       {modal.kind === 'Account' && <AccountSettings client={shared?.social} profile={profile} save={save} onDone={() => open(null)}/>}

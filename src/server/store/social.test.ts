@@ -263,10 +263,19 @@ describe('shared social privacy and delivery with the restricted runtime role', 
     const invite = await social(owner, { type: 'friendInvite' }) as { token: string; expiresAt: string };
     expect(invite.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(new Date(invite.expiresAt).getTime()).toBeGreaterThan(Date.now());
-    const accepted = await social(guest, { type: 'acceptFriend', token: invite.token }) as Directory;
-    expect(accepted.peers).toHaveLength(1);
-    expect(accepted.peers[0]).toMatchObject({ name: 'Satyam', friend: true, memberships: [] });
-    await expect(social(guest, { type: 'acceptFriend', token: invite.token })).rejects.toMatchObject({ code: 'forbidden' });
+    const status = { type: 'friendInviteStatus' as const, token: invite.token };
+    const accept = { type: 'acceptFriend' as const, token: invite.token };
+    await expect(social(owner, status)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(social(guest, status)).resolves.toEqual({ alreadyAdded: false });
+    expect((await directory(guest)).peers).toEqual([]);
+    await expect(social(guest, accept)).resolves.toEqual({ alreadyAdded: false });
+    expect((await directory(guest)).peers).toEqual([
+      expect.objectContaining({ name: 'Satyam', friend: true, memberships: [] }),
+    ]);
+    await expect(social(guest, status)).resolves.toEqual({ alreadyAdded: true });
+    await expect(social(guest, accept)).resolves.toEqual({ alreadyAdded: true });
+    await expect(social(outsider, status)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(social(outsider, accept)).rejects.toMatchObject({ code: 'forbidden' });
     const ownerView = await directory(owner);
     expect(ownerView.peers).toHaveLength(1);
     expect(ownerView.peers[0]).toMatchObject({ name: 'Rahul', friend: true, memberships: [] });
@@ -276,6 +285,25 @@ describe('shared social privacy and delivery with the restricted runtime role', 
     expect(thread).toMatchObject({ peerId: guestDirectory.selfId, messages: [] });
     await expect(social(outsider, { type: 'conversation', peerId: guestDirectory.selfId }))
       .rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('does not use a fresh link when the accounts are already friends', async () => {
+    const { token: original } = await social(owner, { type: 'friendInvite' }) as { token: string };
+    await social(guest, { type: 'acceptFriend', token: original });
+    const { token } = await social(owner, { type: 'friendInvite' }) as { token: string };
+    await expect(social(guest, { type: 'friendInviteStatus', token: original })).resolves.toEqual({ alreadyAdded: true });
+    await expect(social(guest, { type: 'friendInviteStatus', token })).resolves.toEqual({ alreadyAdded: true });
+    await expect(social(guest, { type: 'acceptFriend', token })).resolves.toEqual({ alreadyAdded: true });
+    await expect(social(outsider, { type: 'acceptFriend', token })).resolves.toEqual({ alreadyAdded: false });
+  });
+
+  it('rejects expired and superseded links', async () => {
+    const { token: old } = await social(owner, { type: 'friendInvite' }) as { token: string };
+    const { token } = await social(owner, { type: 'friendInvite' }) as { token: string };
+    await expect(social(guest, { type: 'friendInviteStatus', token: old })).rejects.toMatchObject({ code: 'forbidden' });
+    await social(guest, { type: 'acceptFriend', token });
+    await db.exec("UPDATE splitdvide_private.friend_invites SET expires_at = clock_timestamp() - interval '1 second'");
+    await expect(social(guest, { type: 'friendInviteStatus', token })).rejects.toMatchObject({ code: 'forbidden' });
   });
 
   it('rate limits repeated friend invite creation', async () => {
