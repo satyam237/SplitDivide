@@ -32,7 +32,7 @@ import { AcceptFriendInvite, useFriendInviteLink } from '../features/social/frie
 import { Avatar, Logo, Sheet, warmSheet, who } from '../ui/elements';
 import { Form } from '../ui/form';
 
-// The dashboard and group list don't need profile storage or the chat client.
+// Keep profile editing and conversations off the dashboard's initial path.
 const loading = () => <p role="status" className="hint">Loading…</p>;
 const YouAccount = dynamic(() => import('../features/social/profile').then(m => m.YouAccount), { loading });
 const AccountSettings = dynamic(() => import('../features/social/profile').then(m => m.AccountSettings), { loading });
@@ -202,7 +202,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
         repeat={(group, expense, onPosted) => open({ kind: 'Add expense', group, repeat: expense, onPosted })}/> : page.id === 'home' && !groups.length ? <section className="notice"><h2>Who are you splitting with?</h2>
         <p>Create a group for your trip, home or next dinner.</p><button className="primary" onClick={create}><Plus/>Create your first group</button></section> : <>
         {page.id === 'home' && <>
-          <Summary groups={groups}/>
+          <Summary groups={groups} client={shared?.social}/>
           <div className="columns overview">
             <section><div className="section-head"><h2>Your groups</h2><Link className="text-action" aria-label="View all groups" href="/?view=groups">View all <ArrowRight/></Link></div>
               <GroupList groups={groups.slice(0, 4)}/></section>
