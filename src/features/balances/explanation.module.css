@@ -7,42 +7,135 @@
   color: var(--soft);
 }
 
+@media (min-width: 560px) {
+  :global(.sheet):has(> .content) {
+    width: min(820px, 100vw - 2 * max(var(--left), var(--right), 12px));
+  }
+}
+
 .content:focus-visible {
   outline-offset: -3px;
 }
 
-.totals > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 14px;
+.totals {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  overflow: hidden;
 }
 
-.totals dd,
-.impact {
-  text-align: right;
+.totals > div {
+  padding: 12px 14px;
   overflow-wrap: anywhere;
 }
 
-.net {
-  border-top: 1px solid var(--line);
+.totals dt,
+.ledger thead th {
+  color: var(--soft);
+  font-size: .81rem;
+  font-weight: 560;
+}
+
+.totals dd {
   font-weight: 670;
 }
 
-.history {
-  margin-top: 12px;
-  border-top: 1px solid var(--line);
+.net,
+.ledger thead th {
+  background: var(--paper);
 }
 
-p.history {
-  padding-top: 12px;
+.guide {
+  margin: 6px 0 14px;
 }
 
-.history time {
-  color: var(--soft);
+.ledger {
+  width: 100%;
+  table-layout: fixed;
+  text-align: right;
+  font-size: .92rem;
+  overflow-wrap: anywhere;
+}
+
+.ledger :is(th, td) {
+  padding: 12px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ledger thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 9px;
+}
+
+.ledger th:first-child {
+  width: 34%;
+  text-align: left;
+}
+
+.ledger small {
+  display: block;
   font-size: .79rem;
 }
 
-.impact {
-  max-width: 40%;
+.ledger td:last-child small {
+  color: inherit;
+}
+
+.source {
+  width: 100%;
+  text-align: left;
+}
+
+.source strong {
+  color: var(--pine);
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+  text-underline-offset: 3px;
+}
+
+.ledger tbody tr:is(:hover, :focus-within) {
+  background: var(--paper);
+}
+
+.ledger .compact {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  .totals {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .totals > div {
+    padding: 8px 12px;
+  }
+
+  .net {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+
+  .ledger {
+    font-size: .85rem;
+  }
+
+  .ledger :is(th, td) {
+    padding-inline: 4px;
+  }
+
+  .ledger th:first-child {
+    width: 46%;
+  }
+
+  .ledger .compact {
+    display: block;
+    color: var(--ink);
+  }
+
+  .split {
+    display: none;
+  }
 }

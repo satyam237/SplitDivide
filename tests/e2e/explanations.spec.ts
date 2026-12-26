@@ -3,7 +3,7 @@ import { expect, test, type Locator } from '@playwright/test';
 const balancesUrl = '/?group=goa&tab=balances';
 
 async function expectTotal(dialog: Locator, label: string, amount: string) {
-  const row = dialog.getByText(label, { exact: true }).locator('..');
+  const row = dialog.locator('dl').getByText(label, { exact: true }).locator('..');
   await expect(row.getByText(amount, { exact: true })).toBeVisible();
 }
 
@@ -37,6 +37,25 @@ test('member explanations open by keyboard and return focus to the originating r
   await expect(rahul).toBeFocused();
 });
 
+test('the viewer can trace a running balance to the original expense', async ({ page }) => {
+  await page.goto(balancesUrl);
+  await page.getByRole('button', { name: /You Gets back ₹1,000/ }).click();
+  const table = page.getByRole('table', { name: /Member ledger for You/ });
+  await expect(table.getByRole('columnheader')).toHaveText(['Entry', 'Paid', 'Share', 'Change', 'Balance']);
+  const rows = table.locator('tbody tr');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText('Airport cab');
+  await expect(rows.first()).toContainText('Paid by Priya');
+  await expect(rows.first().getByRole('cell')).toHaveText(['₹0', '₹500', '-₹500', /₹1,000\s*Gets back/]);
+  await expect(rows.last().getByRole('cell')).toHaveText(['₹3,000', '₹1,000', '+₹2,000', /₹2,000\s*Gets back/]);
+  const hotel = table.getByRole('button', { name: /Hotel stay/ });
+  await hotel.press('Enter');
+  const details = page.getByRole('dialog', { name: 'Details' });
+  await expect(details.getByRole('heading', { name: /Hotel stay/ })).toBeVisible();
+  await details.getByRole('button', { name: 'Close' }).click();
+  await expect(hotel).toBeFocused();
+});
+
 test.describe('320 px touch viewport', () => {
   test.use({ viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
 
@@ -45,14 +64,15 @@ test.describe('320 px touch viewport', () => {
     await page.getByRole('button', { name: /Rahul Owes ₹500/ }).tap();
     const rahul = page.getByRole('dialog', { name: 'Balance for Rahul' });
     const close = (dialog: Locator) => dialog.getByRole('button', { name: 'Close' }).tap();
-    const history = (dialog: Locator, title: string) => dialog.getByRole('listitem').filter({ hasText: title });
+    const history = (dialog: Locator, title: string) => dialog.getByRole('row').filter({ hasText: title });
 
     await expectTotal(rahul, 'Paid', '₹1,500');
     await expectTotal(rahul, 'Share', '₹2,000');
     await expectTotal(rahul, 'Sent', '₹0');
     await expectTotal(rahul, 'Received', '₹0');
     await expectTotal(rahul, 'Net', '-₹500');
-    await expect(rahul.getByRole('listitem')).toHaveCount(3);
+    await expect(rahul.getByRole('rowheader')).toHaveCount(3);
+    await expect(rahul.getByRole('columnheader')).toHaveText(['Entry', 'Change', 'Balance']);
     for (const [title, impact] of [['Airport cab', '-₹500'], ['Beachside lunch', '+₹1,000'], ['Hotel stay', '-₹1,000']]) {
       const item = history(rahul, title);
       await expect(item.getByText(impact, { exact: true })).toBeVisible();
@@ -76,11 +96,13 @@ test.describe('320 px touch viewport', () => {
     await page.getByRole('button', { name: /Rahul Owes ₹300/ }).tap();
     await expectTotal(rahul, 'Sent', '₹200');
     await expectTotal(rahul, 'Net', '-₹300');
-    await expect(rahul.getByRole('listitem')).toHaveCount(4);
+    await expect(rahul.getByRole('rowheader')).toHaveCount(4);
     const sent = history(rahul, 'Payment sent');
     await expect(sent).toContainText('Rahul → You');
     await expect(sent.getByText('+₹200', { exact: true })).toBeVisible();
     await expect(sent.locator('time')).toHaveText('Today');
+    await expect(sent.getByRole('cell').last()).toHaveText(/₹300\s*Owes/);
+    await expect(history(rahul, 'Beachside lunch').getByRole('cell').last()).toContainText('Settled up');
     await close(rahul);
 
     await page.getByRole('button', { name: /You Gets back ₹800/ }).tap();
@@ -93,6 +115,6 @@ test.describe('320 px touch viewport', () => {
     await page.getByRole('button', { name: /Priya Owes ₹500/ }).tap();
     const priya = page.getByRole('dialog', { name: 'Balance for Priya' });
     await expectTotal(priya, 'Net', '-₹500');
-    await expect(priya.getByRole('listitem')).toHaveCount(3);
+    await expect(priya.getByRole('rowheader')).toHaveCount(3);
   });
 });
