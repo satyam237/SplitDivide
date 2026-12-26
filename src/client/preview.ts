@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ledgerSchema, requestSchema, type LedgerClient, type WriteRequest } from '../contracts/ledger';
 import { apply } from '../domain/apply';
 import { preview } from '../fixtures/preview';
+import { deletePreviewReceipts } from './attachments';
 
 export const storageKey = 'splitdvide:preview:1';
 const snapshot = z.object({ ledger: ledgerSchema, operations: z.record(z.uuid(), z.string()) });
@@ -20,7 +21,7 @@ function load(): z.infer<typeof snapshot> {
   return saved;
 }
 
-function commit(input: WriteRequest) {
+async function commit(input: WriteRequest) {
   const { operationId, command } = requestSchema.parse(input);
   const { ledger, operations } = load();
   const payload = JSON.stringify(command);
@@ -32,6 +33,18 @@ function commit(input: WriteRequest) {
   // Keep a bounded retry window in the device-only demo. No personal data is sent anywhere.
   const recent = Object.fromEntries(Object.entries(operations).slice(-99));
   localStorage.setItem(storageKey, JSON.stringify({ ledger: next, operations: { ...recent, [operationId]: payload } }));
+  if (command.type === 'deleteGroup') {
+    const group = ledger.groups.find(g => g.id === command.groupId);
+    const ids = new Set<string>();
+    for (const entry of group?.entries ?? []) {
+      if (entry.kind !== 'expense') continue;
+      for (const version of [entry, ...(entry.history ?? [])]) {
+        for (const file of version.attachments ?? []) ids.add(file.id);
+      }
+    }
+    // The ledger is already committed; a separate IndexedDB failure can't roll it back.
+    await deletePreviewReceipts(ids).catch(() => console.warn('Could not clear local receipt files.'));
+  }
   return next;
 }
 

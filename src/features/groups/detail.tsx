@@ -4,7 +4,7 @@ import { ArrowLeft, Download, Plus, Settings, Settings2, UserPlus } from 'lucide
 import type { SharedClient } from '../../client/shared';
 import { useSocialState } from '../../client/use-social';
 import type { Group, Payment } from '../../contracts/ledger';
-import { canAddMembers } from '../../domain/membership';
+import { canAddMembers, canEditGroup, isGroupAdmin } from '../../domain/membership';
 import { FriendActions } from '../social/friend-actions';
 import { InvitationActions } from './invites';
 import { activityCsv } from '../../domain/csv';
@@ -35,11 +35,14 @@ export function GroupDetail({ tab, addExpense, pay, recordEarlier, changeRoute, 
   return <>
     <div className="actions justify-between">
       <Link className="text-action" href="/?view=groups"><ArrowLeft size={18}/> All groups</Link>
-      {group.ownerId === group.viewerId &&
+      {canEditGroup(group) &&
         <button type="button" className="text-action" onClick={settings}><Settings size={18}/>Group settings</button>}
     </div>
     <header className="page-head group-head">
-      <GroupArt theme={group.theme}/><div className="grow min-w-0"><h1>{group.name}</h1><p className="subtle">{active.length} members · {money(spending(group), group.currency)} spent · {group.currency}</p></div>
+      <GroupArt theme={group.theme} photo={group.photo}/>
+      <div className="grow min-w-0"><h1>{group.name}</h1>
+        {group.description && <p className="subtle whitespace-pre-wrap wrap-anywhere">{group.description}</p>}
+        <p className="subtle">{active.length} members · {money(spending(group), group.currency)} spent · {group.currency}</p></div>
       <Balance group={group}/>
       <button className="primary desktop-add" onClick={addExpense}><Plus/>Add expense</button>
     </header>
@@ -76,8 +79,9 @@ function GroupMembers({ group, client, refresh, permissions, addMember, manageIn
   return <>
     <div className="people-actions group-controls">
       {canAddMembers(group) && <button className="secondary" onClick={addMember} disabled={full}><UserPlus/> Add member</button>}
-      {client && owner && <button className="text-action" onClick={permissions}><Settings2 size={18}/>Group permissions</button>}
-      {client && <small>{group.membersCanAdd ? 'All members can add people.' : 'Only the owner can add people.'}</small>}
+      {client && isGroupAdmin(group) && <button className="text-action" onClick={permissions}><Settings2 size={18}/>Group permissions</button>}
+      {client && <small>{group.membersCanAdd ? 'All members can add people.'
+        : group.adminIds?.length ? 'Only the creator and admins can add people.' : 'Only the owner can add people.'}</small>}
     </div>
     {full && <p className="hint">This group has reached its 50-slot limit, including invitations and past members.</p>}
     {client && error && <p className="error" role="alert">Couldn’t load friendships.
@@ -87,6 +91,8 @@ function GroupMembers({ group, client, refresh, permissions, addMember, manageIn
         const peer = bySlot.get(m.id);
         return <div className="row people-row" key={m.id}>
           <Avatar name={m.name}/><strong className="row-content">{m.name}{m.id === group.viewerId ? ' (you)' : ''}
+            {client && m.id === group.ownerId && <small>Creator</small>}
+            {group.adminIds?.includes(m.id) && <small>Admin</small>}
             {group.settlement?.mode === 'leader' && m.id === group.ownerId && <small>Settlement leader</small>}
             {peer?.profile.username && <small>@{peer.profile.username}</small>}
           </strong>

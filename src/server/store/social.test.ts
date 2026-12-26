@@ -81,6 +81,86 @@ const visible = { ...privateVisibility(), username: 'public' as const };
 const publicAccount = { username: 'goa_guest', email: 'secret@example.test', phone: '+91 90000 00009',
   visibility: visible, setupComplete: true };
 
+describe('group settings', () => {
+  it('keeps editing, adding people and admin rights independent and scoped to joined accounts', async () => {
+    const { groupId, memberId } = await connect();
+    const group = (await ledger.read(owner)).groups[0];
+    expect(group.adminCandidates).toEqual([memberId]);
+    expect(group.membersCanEdit).toBe(false);
+    const access = { type: 'setMemberAccess' as const, groupId, revision: group.revision, membersCanAdd: false, membersCanEdit: true };
+    const edit = { type: 'updateGroup' as const, groupId, revision: group.revision, name: 'Goa', description: 'Beach', photo: null };
+    await expect(write(guest, edit)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(write(owner, { ...access, adminIds: [group.members[2].id] })).rejects.toMatchObject({ code: 'invalid' });
+    const { groups: [allowed] } = await write(owner, access);
+    await expect(write(outsider, { ...edit, revision: allowed.revision })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(write(guest, { type: 'addMember', groupId, revision: allowed.revision, name: 'A' }))
+      .rejects.toMatchObject({ code: 'forbidden' });
+    const { groups: [edited] } = await write(guest, { ...edit, revision: allowed.revision });
+    expect(edited).toMatchObject({ name: 'Goa', description: 'Beach', adminCandidates: null });
+    const both = { ...access, membersCanAdd: true, revision: edited.revision };
+    await write(owner, both);
+    const revision = edited.revision + 1;
+    await expect(write(guest, { ...both, revision, adminIds: [memberId] })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(write(guest, { type: 'deleteGroup', groupId, revision })).rejects.toMatchObject({ code: 'forbidden' });
+    await write(owner, { ...access, revision, membersCanEdit: false });
+    await expect(write(guest, { ...edit, revision: revision + 1 })).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('saves group details and rounding in one revision without delegating rounding to editors or admins', async () => {
+    const { groupId, memberId } = await connect();
+    const { revision } = (await ledger.read(owner)).groups[0];
+    const access = { type: 'setMemberAccess' as const, groupId, membersCanAdd: false, membersCanEdit: true };
+    await write(owner, { ...access, revision });
+    const edit = { type: 'updateGroup' as const, groupId, name: 'Goa', description: 'Beach', photo: null, rounding: 'up' as const };
+    await expect(write(guest, { ...edit, revision: revision + 1 })).rejects.toMatchObject({ code: 'forbidden' });
+    await write(owner, { ...access, revision: revision + 1, adminIds: [memberId] });
+    await expect(write(guest, { ...edit, revision: revision + 2 })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(write(guest, { type: 'setExpenseRounding', groupId, revision: revision + 2, mode: 'up' }))
+      .rejects.toMatchObject({ code: 'forbidden' });
+    await write(owner, { ...edit, revision: revision + 2 });
+    expect((await ledger.read(guest)).groups[0]).toMatchObject({
+      name: 'Goa', description: 'Beach', revision: revision + 3, entries: [], expenseRounding: { mode: 'up' },
+    });
+  });
+
+  it('lets only the creator appoint admins and immediately revokes admin access and links on demotion', async () => {
+    const { groupId, memberId } = await connect();
+    const { revision } = (await ledger.read(owner)).groups[0];
+    const access = { type: 'setMemberAccess' as const, groupId, membersCanAdd: false, membersCanEdit: false };
+    const { groups: [promoted] } = await write(owner, { ...access, revision, adminIds: [memberId] });
+    expect(promoted.adminIds).toEqual([memberId]);
+    await expect(write(guest, { ...access, revision: promoted.revision, adminIds: [] })).rejects.toMatchObject({ code: 'forbidden' });
+    const { groups: [added] } = await write(guest, { type: 'addMember', groupId, revision: promoted.revision, name: 'Sam' });
+    const slot = { groupId, memberId: added.members[3].id };
+    const { token } = await ledger.issue(guest, slot);
+    const { groups: [changed] } = await write(guest, { ...access, revision: added.revision + 1, membersCanEdit: true });
+    expect(changed.membersCanEdit).toBe(true);
+    expect(changed.issuedInvites).toHaveLength(1);
+    const { groups: [demoted] } = await write(owner, { ...access, revision: changed.revision, adminIds: [] });
+    await expect(ledger.claim(outsider, token)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(write(guest, { ...access, revision: demoted.revision })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(write(guest, { type: 'deleteGroup', groupId, revision: demoted.revision })).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('removes pending invitations on creator deletion and never replays a deleted ledger', async () => {
+    const { selfId } = await social(guest, { type: 'profile', account: publicAccount }) as Directory;
+    const create = { operationId: randomUUID(), command: { type: 'createGroup' as const, name: 'Trip', theme: 'trip' as const,
+      names: ['Sam'], peerIds: [selfId] } };
+    const { groups: [group] } = await ledger.write(owner, create);
+    const { token } = await ledger.issue(owner, { groupId: group.id, memberId: group.members[1].id });
+    const other = await write(owner, { type: 'createGroup', name: 'Other', theme: 'home', names: [] });
+    const remove = { type: 'deleteGroup' as const, groupId: group.id, revision: group.revision };
+    await expect(write(owner, remove)).rejects.toMatchObject({ code: 'conflict' });
+    const deletion = { operationId: randomUUID(), command: { ...remove, revision: group.revision + 1 } };
+    const result = await ledger.write(owner, deletion);
+    expect(result.groups.map(g => g.id)).toEqual([other.groups[0].id]);
+    expect(await ledger.write(owner, deletion)).toEqual(result);
+    expect((await ledger.read(guest)).groupInvites).toBeUndefined();
+    await expect(ledger.claim(outsider, token)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(ledger.write(owner, create)).rejects.toMatchObject({ code: 'forbidden' });
+  });
+});
+
 describe('choosing real group members', () => {
   it('links friends on create, keeps manual slots, rejects unknown, self, duplicate and over-cap selections', async () => {
     await makeFriends(owner, guest);

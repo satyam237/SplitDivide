@@ -2,7 +2,7 @@ import { MAX_ATTACHMENTS } from '../contracts/attachments';
 import type { Command, Entry, Expense, ExpenseAttachment, ExpenseRevision, Group, Guest, Ledger, PayerPart, PaymentEntry, PersonalEntry, ReceiptItem, Share } from '../contracts/ledger';
 import { appendRevision, expenseRevisions, expenseValues } from './expense';
 import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, roundSplit, splitEqual } from './money';
-import { canAddMembers, memberLabels } from './membership';
+import { canAddMembers, canEditGroup, isGroupAdmin, memberLabels } from './membership';
 import { localDate } from './dates';
 import { earlierPayments } from './money/earlier-payments';
 
@@ -82,13 +82,21 @@ function normalizeItems(items: ReceiptItem[] | null | undefined, group: Group): 
   return resolved;
 }
 
-function addToGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string, linked?: string[]): Group {
+function addToGroup(group: Group, command: Exclude<Extract<Command, { groupId: string }>, { type: 'deleteGroup' }>, id: string, linked?: string[]): Group {
   if (command.revision !== group.revision) throw new Error('This group changed. Review the new balances and try again.');
   const updated = { ...group, sample: false, revision: group.revision + 1 };
-  if (command.type === 'setExpenseRounding') {
+  if (command.type === 'setExpenseRounding' || command.type === 'updateGroup') {
+    if (command.type === 'updateGroup') {
+      if (!canEditGroup(group)) throw new Error('You don’t have permission to edit this group.');
+      updated.name = command.name;
+      updated.description = command.description;
+      updated.photo = command.photo;
+    }
+    const mode = command.type === 'setExpenseRounding' ? command.mode : command.rounding;
+    if (mode === undefined) return updated;
     if (group.ownerId !== group.viewerId) throw new Error('Only the group creator can change expense rounding.');
     return { ...updated, expenseRounding: {
-      kind: 'expenseRounding', id, creatorId: group.viewerId, mode: command.mode, createdAt: new Date().toISOString(),
+      kind: 'expenseRounding', id, creatorId: group.viewerId, mode, createdAt: new Date().toISOString(),
     } };
   }
   if (command.type === 'setSettlementRoute') {
@@ -101,11 +109,16 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
     } };
   }
   if (command.type === 'setMemberAccess') {
-    if (group.viewerId !== group.ownerId) throw new Error('Only the group creator can change member permissions.');
-    return { ...updated, membersCanAdd: command.membersCanAdd };
+    if (!isGroupAdmin(group)) throw new Error('Only the creator or an admin can change member permissions.');
+    if (command.adminIds && (group.viewerId !== group.ownerId ||
+        command.adminIds.some(id => !group.adminCandidates?.includes(id)))) {
+      throw new Error('Only the creator can appoint joined members as admins.');
+    }
+    return { ...updated, membersCanAdd: command.membersCanAdd,
+      membersCanEdit: command.membersCanEdit ?? group.membersCanEdit, adminIds: command.adminIds ?? group.adminIds };
   }
   if (command.type === 'addPeople' || command.type === 'addMember') {
-    if (!canAddMembers(group)) throw new Error('Only the group creator can add members.');
+    if (!canAddMembers(group)) throw new Error('Only the creator or an admin can add members.');
     if (command.type === 'addPeople') {
       if (!linked || group.members.length + command.peerIds.length > 50) throw new Error('Check the selected members.');
       const names = memberLabels(activeMembers(group).map(member => member.name), linked);
@@ -126,6 +139,8 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
     if (net !== 0) throw new Error('Settle this member’s balance before removing them.');
     return { ...updated, members: group.members.map(candidate => candidate.id === member.id
       ? { ...candidate, removedAt: new Date().toISOString() } : candidate),
+      adminIds: group.adminIds?.filter(id => id !== member.id),
+      adminCandidates: group.adminCandidates?.filter(id => id !== member.id),
       issuedInvites: group.issuedInvites?.filter(invite => invite.memberId !== member.id) };
   }
   if (command.type === 'reviseExpense' || command.type === 'voidExpense') {
@@ -231,9 +246,15 @@ export function apply(ledger: Ledger, command: Command, operationId: string, lin
       const group: Group = {
         id: operationId, name: command.name, theme: command.theme, currency: command.currency ?? 'INR', sample: false,
         viewerId: members[0].id, ownerId: members[0].id, members, entries: [], revision: 0,
-        membersCanAdd: command.membersCanAdd ?? false,
+        membersCanAdd: command.membersCanAdd ?? false, membersCanEdit: command.membersCanEdit ?? false,
       };
       return { profile, groups: [group, ...groups], personal };
+    }
+    case 'deleteGroup': {
+      const group = groups.find(g => g.id === command.groupId);
+      if (!group || !isGroupAdmin(group)) throw new Error('Only the creator or an admin can delete this group.');
+      if (group.revision !== command.revision) throw new Error('This group changed. Review it before deleting.');
+      return { ...ledger, groups: groups.filter(g => g.id !== group.id) };
     }
     case 'rename':
       return { profile: command.name, groups: groups.map(group => ({ ...group,

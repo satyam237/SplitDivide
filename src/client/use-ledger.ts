@@ -148,6 +148,11 @@ export function useLedger(onCreated: (groupId: string) => void, shared?: SharedC
     } catch (error) {
       if (shared && accountId && request && error instanceof SyncError && error.code === 'unavailable' &&
           typeof navigator !== 'undefined' && navigator.onLine === false) {
+        // Never schedule destructive actions or privilege changes for a later reconnect.
+        if (command.type === 'deleteGroup' || command.type === 'setMemberAccess') {
+          lastAttempt.current = null;
+          throw new Error('Reconnect before deleting a group or changing permissions.');
+        }
         const stored = await queueWrite(accountId, request);
         if (stored) {
           setQueued(value => value + 1);

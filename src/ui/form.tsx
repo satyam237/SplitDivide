@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { ZodError } from 'zod';
 
-export function Form({ children, submit, label, disabled = false }: {
-  children: ReactNode; submit: () => Promise<void>; label: string; disabled?: boolean;
+export function Form({ children, submit, label, disabled = false, destructive = false }: {
+  children: ReactNode; submit: () => Promise<void>; label: string; disabled?: boolean; destructive?: boolean;
 }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -20,7 +20,7 @@ export function Form({ children, submit, label, disabled = false }: {
     <div className="form-body">{children}</div>
     <div className="form-actions">
       {error && <p className="error" role="alert">{error}</p>}
-      <button className="primary wide" type="submit" disabled={busy || disabled}>{busy ? 'Saving…' : label}</button>
+      <button className={destructive ? 'primary wide destructive' : 'primary wide'} type="submit" disabled={busy || disabled}>{busy ? 'Saving…' : label}</button>
     </div>
   </form>;
 }

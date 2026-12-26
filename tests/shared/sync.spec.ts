@@ -57,8 +57,18 @@ async function exerciseGroupPeople(owner: Page, guest: Page, outsider: Page, gro
   await expect(guest.getByText('Only the owner can add people.')).toBeVisible();
   await expect(guest.getByRole('button', { name: 'Add member' })).toHaveCount(0);
   await owner.getByRole('button', { name: 'Group permissions' }).click();
+  await expect(guest.getByRole('button', { name: 'Group settings' })).toHaveCount(0);
   await owner.getByLabel('Let all members add people').check();
+  await owner.getByLabel('Let all members edit group details').check();
   await owner.getByRole('button', { name: 'Save permissions' }).click();
+  await guest.getByRole('button', { name: 'Group settings' }).click();
+  const settings = guest.getByRole('dialog', { name: 'Group settings' });
+  await expect(settings.getByRole('button', { name: 'Delete group' })).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: 'Group permissions' })).toHaveCount(0);
+  await settings.getByLabel('Description').fill('Summer trip');
+  await expect(settings.getByRole('switch', { name: 'Round new expenses' })).toHaveCount(0);
+  await settings.getByRole('button', { name: 'Save settings' }).click();
+  await expect(owner.getByText('Summer trip')).toBeVisible();
   await guest.getByRole('button', { name: 'Add member' }).click();
   const add = guest.getByRole('dialog', { name: 'Add member' });
   await expect(add.getByRole('checkbox', { name: /Satyam/ })).toHaveCount(0);
@@ -79,6 +89,20 @@ async function exerciseGroupPeople(owner: Page, guest: Page, outsider: Page, gro
   await expect(outsider.getByRole('region', { name: 'Friend requests' })).toHaveCount(0);
   await owner.reload();
   await expect(owner.locator('.people-row').filter({ hasText: 'Outsider' })).toContainText('Friends');
+
+  await owner.goto(members);
+  await owner.getByRole('button', { name: 'Group settings' }).click();
+  await owner.getByRole('dialog').getByRole('button', { name: 'Group permissions' }).click();
+  await owner.getByLabel('Make Rahul an admin').check();
+  await owner.getByRole('button', { name: 'Save permissions' }).click();
+  await expect(guest.getByText('Admin', { exact: true })).toBeVisible();
+  await guest.getByRole('button', { name: 'Group settings' }).click();
+  await settings.getByRole('button', { name: 'Delete group' }).click();
+  const confirm = guest.getByRole('dialog', { name: 'Delete group' });
+  await confirm.getByRole('checkbox').check();
+  await confirm.getByRole('button', { name: 'Delete group' }).click();
+  await expect(guest).toHaveURL(/view=groups/);
+  await expect(owner.getByRole('heading', { name: 'Group unavailable' })).toBeVisible();
 }
 
 test('private hints converge across devices and accounts; stale, rejected and disconnected reads are safe', async ({ browser, baseURL, request }) => {

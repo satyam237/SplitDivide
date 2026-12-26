@@ -4,6 +4,10 @@ import { MAX_ATTACHMENTS, attachmentMetaSchema, type AttachmentMeta } from './at
 const id = z.string().min(1).max(64).regex(/^[a-zA-Z0-9-]+$/);
 export const personName = z.string().trim().min(1).max(36);
 export const groupName = z.string().trim().min(1).max(60);
+const groupDescription = z.string().trim().max(300);
+// Small, locally cropped JPEGs only. No third-party image requests in a shared ledger.
+export const MAX_GROUP_PHOTO_LENGTH = 22_000;
+const groupPhoto = z.string().max(MAX_GROUP_PHOTO_LENGTH).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/);
 export const amount = z.int().positive().max(99_999_999_999);
 export const themes = ['trip', 'home', 'food', 'other'] as const;
 export const categories = ['Food', 'Travel', 'Stay', 'Groceries', 'Bills', 'Other'] as const;
@@ -86,7 +90,9 @@ const group = z.object({
   revision: z.int().nonnegative(), sample: z.boolean(),
   // Member slot, not an auth ID. Missing only on snapshots saved before routing.
   ownerId: id.optional(), settlement: settlementRoute.nullish(),
-  membersCanAdd: z.boolean().optional(),
+  description: groupDescription.optional(), photo: groupPhoto.nullish(),
+  membersCanAdd: z.boolean().optional(), membersCanEdit: z.boolean().optional(),
+  adminIds: z.array(id).optional(), adminCandidates: z.array(id).nullish(),
   pendingCount: z.int().nonnegative().optional(),
   pendingInvites: z.array(z.object({ id: z.uuid(), inviter: id, name: personName.optional(), peerId: z.uuid().optional() })).optional(),
   expenseRounding: z.object({
@@ -108,9 +114,13 @@ const peerIds = z.array(z.uuid().toLowerCase()).min(1).max(49).refine(ids => new
 export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('createGroup'), name: groupName, theme: z.enum(themes),
     currency: currency.optional(), names: z.array(personName).max(49),
-    peerIds: peerIds.optional(), membersCanAdd: z.boolean().optional() }),
+    peerIds: peerIds.optional(), membersCanAdd: z.boolean().optional(), membersCanEdit: z.boolean().optional() }),
   targeted.extend({ type: z.literal('addPeople'), peerIds }),
-  targeted.extend({ type: z.literal('setMemberAccess'), membersCanAdd: z.boolean() }),
+  targeted.extend({ type: z.literal('setMemberAccess'), membersCanAdd: z.boolean(), membersCanEdit: z.boolean().optional(),
+    adminIds: z.array(id).max(49).refine(ids => new Set(ids).size === ids.length).optional() }),
+  targeted.extend({ type: z.literal('updateGroup'), name: groupName, description: groupDescription,
+    photo: groupPhoto.nullable(), rounding: roundingMode.optional() }),
+  targeted.extend({ type: z.literal('deleteGroup') }),
   targeted.extend({ type: z.literal('addMember'), name: personName }),
   z.object({ type: z.literal('removeMember'), groupId: id, revision: z.int().nonnegative(), memberId: id }),
   targeted.extend({ type: z.literal('addExpense'), date: z.iso.date(), ...expenseInput.shape }),

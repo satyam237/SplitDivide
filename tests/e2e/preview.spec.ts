@@ -2,6 +2,39 @@ import { expect, test } from '@playwright/test';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+test('a creator can edit details and confirm deletion from group settings', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New group' }).click();
+  await page.getByLabel('Group name').fill('Trip');
+  await page.getByRole('button', { name: 'Create group' }).click();
+  const settings = page.getByRole('button', { name: 'Group settings' });
+  await settings.click();
+  await page.getByLabel('Group name').fill('Mountain trip');
+  await page.getByLabel('Description').fill('Weekend in the hills');
+  const image = await page.evaluate(() => document.createElement('canvas').toDataURL().split(',')[1]);
+  await page.getByLabel('Group photo').setInputFiles({ name: 'trip.png', mimeType: 'image/png', buffer: Buffer.from(image, 'base64') });
+  await expect(page.getByRole('button', { name: 'Change photo' })).toBeVisible();
+  await page.getByRole('switch', { name: 'Round new expenses' }).check();
+  await page.getByRole('button', { name: 'Save settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Mountain trip' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Weekend in the hills')).toBeVisible();
+  await expect(page.locator('.group-head img')).toHaveAttribute('src', /^data:image\/jpeg;base64,/);
+  await settings.click();
+  await expect(page.getByRole('switch', { name: 'Round new expenses' })).toBeChecked();
+  await page.getByRole('button', { name: 'Delete group' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Delete group' });
+  await expect(confirm.getByRole('button', { name: 'Delete group' })).toBeDisabled();
+  await confirm.getByRole('button', { name: 'Cancel' }).click();
+  await settings.click();
+  await page.getByRole('button', { name: 'Delete group' }).click();
+  await confirm.getByRole('checkbox').check();
+  await confirm.getByRole('button', { name: 'Delete group' }).click();
+  await expect(page).toHaveURL(/view=groups/);
+  await page.reload();
+  await expect(page.getByRole('link', { name: /Mountain trip/ })).toHaveCount(0);
+});
+
 test('shared routes are disabled in the default local preview', async ({ request }) => {
   const response = await request.get('/api/shared/ledger');
   expect(response.status()).toBe(404);

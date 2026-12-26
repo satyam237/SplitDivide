@@ -54,6 +54,33 @@ async function setup() {
 }
 
 describe('shared schedules and reminder job', () => {
+  it('deletes a group for everyone, including receipts, recurring expenses and reminders, and notifies both accounts', async () => {
+    const { group, target, expense } = await setup();
+    const groupId = group.id;
+    const { rules: [rule] } = await schedule.write(owner, {
+      type: 'createRule', groupId, expenseId: expense.id, interval: 'monthly', date: '2026-01-31',
+    });
+    await db.query(`INSERT INTO splitdvide_private.reminder_queue (account_id, kind, ref, due_date)
+      VALUES ($1, 'recurring', $2, '2026-01-31')`, [owner.id, rule.id]);
+    const attachment = await ledger.putAttachment(owner, groupId, {
+      bytes: new Uint8Array(Buffer.from('%PDF-1.4')), name: 'rent.pdf', mime: 'application/pdf',
+    });
+    const { groups: [promoted] } = await ledger.write(owner, { operationId: randomUUID(), command: {
+      type: 'setMemberAccess', groupId, revision: group.revision, membersCanAdd: false, adminIds: [target.memberId],
+    } });
+    await db.exec('RESET ROLE; TRUNCATE realtime.messages; SET ROLE splitdvide_runtime');
+    await ledger.write(guest, { operationId: randomUUID(), command: { type: 'deleteGroup', groupId, revision: promoted.revision } });
+    expect((await ledger.read(owner)).groups).toEqual([]);
+    expect((await ledger.read(guest)).groups).toEqual([]);
+    expect((await schedule.read(owner)).rules).toEqual([]);
+    await expect(ledger.getAttachment(owner, attachment.id)).rejects.toMatchObject({ code: 'forbidden' });
+    for (const table of ['groups', 'members', 'entries', 'attachments', 'recurring_rules', 'reminder_queue']) {
+      expect((await db.query(`SELECT 1 FROM splitdvide_private.${table}`)).rows).toEqual([]);
+    }
+    await db.exec('RESET ROLE');
+    expect((await db.query('SELECT DISTINCT topic FROM realtime.messages')).rows).toHaveLength(2);
+  });
+
   it('syncs recurring rules and advances or cancels them for group members', async () => {
     const { group, expense } = await setup();
     const created = await schedule.write(owner, {
