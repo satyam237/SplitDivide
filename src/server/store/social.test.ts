@@ -3,6 +3,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { PGlite, types } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { generateKeyPair } from '../../client/crypto';
+import type { Command } from '../../contracts/ledger';
 import type { Account } from '../../contracts/shared';
 import type { Conversation, Directory, OutboundMessage, SocialDevice } from '../../contracts/messaging';
 import { privateVisibility } from '../../contracts/social';
@@ -68,6 +69,171 @@ function message(from: SocialDevice, ...others: SocialDevice[]): OutboundMessage
     })),
   };
 }
+
+const write = (actor: Account, command: Command) => ledger.write(actor, { operationId: randomUUID(), command });
+
+async function makeFriends(a: Account, b: Account) {
+  const { token } = await social(a, { type: 'friendInvite' }) as { token: string };
+  await social(b, { type: 'acceptFriend', token });
+}
+
+const visible = { ...privateVisibility(), username: 'public' as const };
+const publicAccount = { username: 'goa_guest', email: 'secret@example.test', phone: '+91 90000 00009',
+  visibility: visible, setupComplete: true };
+
+describe('choosing real group members', () => {
+  it('links friends on create, keeps manual slots, rejects unknown, self, duplicate and over-cap selections', async () => {
+    await makeFriends(owner, guest);
+    const { selfId, peers: [friend] } = await directory(owner);
+    const hidden = await directory(outsider);
+    const create = { type: 'createGroup' as const, name: 'Holiday', theme: 'trip' as const, names: ['Rahul'] };
+    for (const peerIds of [[selfId], [friend.id, hidden.selfId], [friend.id, friend.id], [randomUUID()]]) {
+      await expect(write(owner, { ...create, peerIds })).rejects.toBeInstanceOf(Error);
+    }
+    await expect(write(owner, { ...create, names: Array.from({ length: 49 }, (_, i) => 'Name' + i),
+      peerIds: [friend.id] })).rejects.toMatchObject({ code: 'invalid' });
+    expect((await ledger.read(guest)).groups).toHaveLength(0);
+    const { groups: [group] } = await write(owner, { ...create, peerIds: [friend.id] });
+    expect(group.members.map(m => m.name)).toEqual(['Satyam', 'Rahul', 'Rahul (2)']);
+    expect(group.inviteSlots).toEqual([group.members[1].id]);
+    expect(group.membersCanAdd).toBe(false);
+    expect(JSON.stringify(group)).not.toContain(guest.id);
+    expect((await ledger.read(guest)).groups[0].viewerId).toBe(group.members[2].id);
+    expect((await ledger.read(outsider)).groups).toEqual([]);
+    await expect(write(owner, { type: 'addPeople', groupId: group.id, revision: 0, peerIds: [friend.id] }))
+      .rejects.toMatchObject({ code: 'forbidden' });
+    expect((await ledger.read(owner)).groups[0].revision).toBe(0);
+  });
+
+  it('only matches public fields, rechecks visibility and requires the addressed account to join', async () => {
+    const { selfId } = await social(guest, { type: 'profile', account: publicAccount }) as Directory;
+    const find = (query: string) => social(owner, { type: 'searchPeople', query });
+    expect(await find('GoA_')).toEqual([{ id: selfId, name: '@goa_guest', username: 'goa_guest' }]);
+    for (const query of ['Rahul', 'secret', '90000', '%%']) expect(await find(query)).toEqual([]);
+    expect(await social(guest, { type: 'searchPeople', query: 'goa' })).toEqual([]);
+    await expect(social(owner, { type: 'friendRequest', action: 'send', peerId: selfId }))
+      .rejects.toMatchObject({ code: 'forbidden' });
+    const create = { type: 'createGroup' as const, name: 'Holiday', theme: 'trip' as const, names: [], peerIds: [selfId] };
+    await social(guest, { type: 'profile', account: { ...publicAccount, visibility: privateVisibility() } });
+    await expect(write(owner, create)).rejects.toMatchObject({ code: 'forbidden' });
+    await social(guest, { type: 'profile', account: publicAccount });
+    const { groups: [group] } = await write(owner, create);
+    expect(group.members).toHaveLength(1);
+    const [invite] = group.pendingInvites!;
+    expect(invite.name).toBe('@goa_guest');
+    expect((await ledger.read(guest)).groups).toHaveLength(0);
+    expect((await ledger.read(guest)).groupInvites).toMatchObject([{ id: invite.id, groupName: 'Holiday', inviter: 'Satyam' }]);
+    expect((await directory(owner)).peers).toHaveLength(0);
+    const join = { action: 'respond' as const, decision: 'join' as const, id: invite.id };
+    await expect(ledger.respond(outsider, join)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(ledger.respond(owner, join)).rejects.toMatchObject({ code: 'forbidden' });
+    await ledger.respond(guest, join);
+    await expect(ledger.respond(guest, join)).rejects.toMatchObject({ code: 'forbidden' });
+    const joined = (await ledger.read(guest)).groups[0];
+    expect(joined.members[1]).toMatchObject({ name: 'Rahul', id: joined.viewerId });
+    expect((await ledger.read(owner)).groups[0].pendingInvites).toEqual([]);
+    expect((await directory(owner)).peers[0].friend).toBeUndefined();
+  });
+
+  it('allows an invite-link member to add their own friend only while enabled; owner controls removal and links', async () => {
+    const { groupId } = await connect();
+    await makeFriends(guest, outsider);
+    const friendId = (await directory(outsider)).selfId;
+    const group = (await ledger.read(guest)).groups[0];
+    const add = { type: 'addPeople' as const, groupId, revision: group.revision, peerIds: [friendId] };
+    await expect(write(guest, add)).rejects.toMatchObject({ code: 'forbidden' });
+    const access = { type: 'setMemberAccess' as const, groupId, membersCanAdd: true, revision: group.revision };
+    await expect(write(guest, access)).rejects.toMatchObject({ code: 'forbidden' });
+    const { groups: [enabled] } = await write(owner, access);
+    await expect(write(guest, add)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(write(outsider, { ...add, revision: enabled.revision })).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(ledger.issue(guest, { groupId, memberId: group.members[2].id })).rejects.toMatchObject({ code: 'forbidden' });
+    const { groups: [added] } = await write(guest, { ...add, revision: enabled.revision });
+    expect((await ledger.read(outsider)).groups[0].viewerId).toBe(added.members[3].id);
+    expect(added.entries).toEqual(group.entries);
+    expect((await directory(owner)).peers.find(p => p.id === friendId)?.friend).toBeUndefined();
+    await expect(write(guest, { type: 'removeMember', groupId, revision: added.revision, memberId: added.members[3].id }))
+      .rejects.toMatchObject({ code: 'forbidden' });
+    const { groups: [named] } = await write(guest, { type: 'addMember', groupId, revision: added.revision, name: 'Sam' });
+    expect(named.inviteSlots).toEqual([named.members[4].id]);
+    const target = { groupId, memberId: named.members[4].id };
+    const { token } = await ledger.issue(guest, target);
+    await write(owner, { ...access, revision: named.revision + 1, membersCanAdd: false });
+    await expect(ledger.claim({ id: 'sam', displayName: 'Sam' }, token)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(ledger.issue(guest, target)).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('clears pending invitations on decline, owner cancellation, permission changes and inviter removal', async () => {
+    await makeFriends(owner, guest);
+    const guestId = (await directory(guest)).selfId;
+    const { selfId } = await social(outsider, { type: 'profile', account: publicAccount }) as Directory;
+    const { groups: [group] } = await write(owner, { type: 'createGroup', name: 'Trip', theme: 'trip',
+      names: [], peerIds: [guestId], membersCanAdd: true });
+    const groupId = group.id;
+    const revision = async () => (await ledger.read(guest)).groups[0].revision;
+    const invite = async () => {
+      const { groups: [current] } = await write(guest, { type: 'addPeople', groupId, revision: await revision(), peerIds: [selfId] });
+      return current.pendingInvites![0].id;
+    };
+    await ledger.respond(outsider, { action: 'respond', decision: 'decline', id: await invite() });
+    await ledger.respond(owner, { action: 'respond', decision: 'cancel', id: await invite() });
+    const id = await invite();
+    const [pending] = (await ledger.read(owner)).groups[0].pendingInvites!;
+    expect(pending).toEqual({ id, inviter: group.members[1].id });
+    await write(owner, { type: 'setMemberAccess', groupId, revision: await revision(), membersCanAdd: false });
+    await expect(ledger.respond(outsider, { action: 'respond', decision: 'join', id })).rejects.toMatchObject({ code: 'forbidden' });
+    await write(owner, { type: 'setMemberAccess', groupId, revision: await revision(), membersCanAdd: true });
+    await invite();
+    await write(owner, { type: 'removeMember', groupId, revision: await revision(), memberId: group.members[1].id });
+    expect((await ledger.read(outsider)).groupInvites).toBeUndefined();
+    expect((await ledger.read(guest)).groups).toHaveLength(0);
+  });
+
+  it('reserves space once across retries, releases expired invitations and never changes past splits', async () => {
+    const { selfId } = await social(guest, { type: 'profile', account: publicAccount }) as Directory;
+    const request = { operationId: randomUUID(), command: { type: 'createGroup' as const, name: 'Trip',
+      theme: 'trip' as const, names: Array.from({ length: 48 }, (_, i) => 'Member ' + i), peerIds: [selfId] } };
+    const { groups: [group] } = await ledger.write(owner, request);
+    expect((await ledger.write(owner, request)).groups[0].pendingInvites).toEqual(group.pendingInvites);
+    const groupId = group.id;
+    const id = group.pendingInvites![0].id;
+    const manual = { type: 'addMember' as const, name: 'Sam', groupId, revision: group.revision };
+    await expect(write(owner, manual)).rejects.toMatchObject({ code: 'invalid' });
+    await db.exec(`RESET ROLE; UPDATE splitdvide_private.group_invitations SET expires_at = now() - interval '1 hour';
+      SET ROLE splitdvide_runtime`);
+    await expect(ledger.respond(guest, { action: 'respond', decision: 'join', id })).rejects.toMatchObject({ code: 'forbidden' });
+    expect((await ledger.read(owner)).groups[0].pendingCount).toBe(0);
+    const { groups: [billed] } = await write(owner, { type: 'addExpense', groupId, revision: group.revision,
+      date: '2026-07-15', description: 'Tea', category: 'Food', amount: 4900, payerId: group.viewerId,
+      method: 'equal', shares: group.members.map(m => ({ memberId: m.id, amount: 0 })) });
+    await makeFriends(owner, guest);
+    const add = { operationId: randomUUID(), command: { type: 'addPeople' as const, groupId, revision: billed.revision, peerIds: [selfId] } };
+    await ledger.write(owner, add);
+    await ledger.write(owner, add);
+    const joined = (await ledger.read(guest)).groups[0];
+    expect(joined.members).toHaveLength(50);
+    expect(joined.entries).toEqual(billed.entries);
+  });
+
+  it('makes a direct friendship only after both active group members agree', async () => {
+    const { groupId, memberId } = await connect();
+    const { selfId: guestId } = await directory(guest);
+    const { selfId: ownerId } = await directory(owner);
+    const send = { type: 'friendRequest' as const, peerId: guestId, action: 'send' as const };
+    await expect(social(owner, { ...send, action: 'accept' })).rejects.toMatchObject({ code: 'forbidden' });
+    const sent = await social(owner, send) as Directory;
+    expect(sent.peers[0].request).toBe('sent');
+    expect((await directory(guest)).peers[0].request).toBe('received');
+    await social(guest, { ...send, peerId: ownerId, action: 'dismiss' });
+    expect((await directory(owner)).peers[0].request).toBeUndefined();
+    await social(owner, send);
+    await social(guest, { ...send, peerId: ownerId, action: 'accept' });
+    await write(owner, { type: 'removeMember', groupId, memberId, revision: (await ledger.read(owner)).groups[0].revision });
+    expect((await directory(owner)).peers[0]).toMatchObject({ friend: true, memberships: [], id: guestId });
+    expect((await directory(guest)).peers[0]).toMatchObject({ friend: true, memberships: [], id: ownerId });
+    await expect(social(owner, send)).rejects.toMatchObject({ code: 'forbidden' });
+  });
+});
 
 describe('shared social privacy and delivery with the restricted runtime role', () => {
   it('returns only real shared memberships and redacts private fields before returning peer data', async () => {
@@ -173,7 +339,7 @@ describe('shared social privacy and delivery with the restricted runtime role', 
   it('denies direct database access to browser roles', async () => {
     for (const role of ['anon', 'authenticated']) {
       await db.exec('RESET ROLE; SET ROLE ' + role);
-      for (const table of ['social_profiles', 'social_devices', 'social_messages']) {
+      for (const table of ['social_profiles', 'social_devices', 'social_messages', 'friend_requests', 'group_invitations']) {
         await expect(db.query('SELECT * FROM splitdvide_private.' + table)).rejects.toMatchObject({ code: '42501' });
       }
     }

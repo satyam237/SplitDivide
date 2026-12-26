@@ -1,20 +1,30 @@
 import Link from 'next/link';
-import { ArrowLeft, Download, Plus, UserPlus } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { ArrowLeft, Download, Plus, Settings2, UserPlus } from 'lucide-react';
+import type { SharedClient } from '../../client/shared';
+import { useSocialState } from '../../client/use-social';
 import type { Group, Payment } from '../../contracts/ledger';
+import { canAddMembers } from '../../domain/membership';
+import { FriendActions } from '../social/friend-actions';
+import { InvitationActions } from './invites';
 import { activityCsv } from '../../domain/csv';
 import { activeMembers, money, spending } from '../../domain/money';
-import { Avatar, Balance, GroupArt } from '../../ui/elements';
+import { Avatar, Balance, GroupArt, who } from '../../ui/elements';
 import { Activity, type Inspect } from '../activity/list';
 import { MemberBalances } from '../balances/explanation';
 import { Settlement } from '../balances/settlement';
 
-export function GroupDetail({ group, tab, addMember, addExpense, pay, changeRoute, inspect, manageInvite, removeMember }: {
-  group: Group; tab: string; addMember: () => void; addExpense: () => void;
+type MemberProps = {
+  group: Group; addMember: () => void; manageInvite?: (memberId: string) => void;
+  removeMember: (memberId: string) => void; permissions: () => void; client?: SharedClient; refresh: () => void;
+};
+
+export function GroupDetail({ tab, addExpense, pay, changeRoute, inspect, ...members }: MemberProps & {
+  tab: string; addExpense: () => void;
   pay: (payment: Payment) => void; changeRoute: () => void; inspect: Inspect;
-  manageInvite?: (memberId: string) => void; removeMember?: (memberId: string) => void;
 }) {
+  const { group } = members;
   const active = activeMembers(group);
-  const archived = group.members.filter(member => member.removedAt);
   function exportCsv() {
     const url = URL.createObjectURL(new Blob([activityCsv([group])], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
@@ -40,16 +50,56 @@ export function GroupDetail({ group, tab, addMember, addExpense, pay, changeRout
       <MemberBalances key={group.id} group={group}/>
       <Settlement group={group} pay={pay} changeRoute={changeRoute}/>
     </div>}
-    {tab === 'members' && <><div className="panel">{active.map(m => <div className="row" key={m.id}>
-      <Avatar name={m.name}/><strong className="row-content">{m.name}{m.id === group.viewerId ? ' (you)' : ''}
-        {group.settlement?.mode === 'leader' && m.id === group.ownerId && <small>Settlement leader</small>}
-      </strong>
-      {manageInvite && group.inviteSlots?.includes(m.id) && <button className="secondary" onClick={() => manageInvite(m.id)}
-        aria-label={`Manage invite for ${m.name}`}>{group.issuedInvites?.some(i => i.memberId === m.id) ? 'Manage link' : 'Invite'}</button>}
-      {removeMember && group.ownerId === group.viewerId && m.id !== group.ownerId &&
-        <button className="text-action" aria-label={`Remove ${m.name}`} onClick={() => removeMember(m.id)}>Remove</button>}
-    </div>)}</div>
-      {!!archived.length && <p className="hint">Removed members: {archived.map(m => m.name).join(', ')}. Their past entries stay in the history.</p>}
-      {(!manageInvite || group.inviteSlots != null) && <button className="secondary mt-4" onClick={addMember}><UserPlus/> Add member</button>}</>}
+    {tab === 'members' && <GroupMembers {...members}/>}
+  </>;
+}
+
+function GroupMembers({ group, client, refresh, permissions, addMember, manageInvite, removeMember }: MemberProps) {
+  const { state, requestFriend, error, refresh: refreshFriends } = useSocialState(client?.social);
+  // Refresh slot-to-peer bindings on a live join instead of waiting for the social poll.
+  const lastRevision = useRef(group.revision);
+  useEffect(() => {
+    if (client && lastRevision.current !== group.revision) void refreshFriends();
+    lastRevision.current = group.revision;
+  }, [client, group.revision, refreshFriends]);
+  const peers = state && 'peers' in state ? state.peers : [];
+  const bySlot = new Map(peers.flatMap(peer => peer.memberships
+    .filter(m => m.groupId === group.id).map(m => [m.memberId, peer] as const)));
+  const archived = group.members.filter(member => member.removedAt);
+  const owner = group.ownerId === group.viewerId;
+  const full = group.members.length + (group.pendingCount ?? 0) >= 50;
+  return <>
+    <div className="people-actions group-controls">
+      {canAddMembers(group) && <button className="secondary" onClick={addMember} disabled={full}><UserPlus/> Add member</button>}
+      {client && owner && <button className="text-action" onClick={permissions}><Settings2 size={18}/>Group permissions</button>}
+      {client && <small>{group.membersCanAdd ? 'All members can add people.' : 'Only the owner can add people.'}</small>}
+    </div>
+    {full && <p className="hint">This group has reached its 50-slot limit, including invitations and past members.</p>}
+    {client && error && <p className="error" role="alert">Couldn’t load friendships.
+      <button className="text-action" onClick={() => void refreshFriends()}>Retry</button></p>}
+    <div className="panel">
+      {activeMembers(group).map(m => {
+        const peer = bySlot.get(m.id);
+        return <div className="row people-row" key={m.id}>
+          <Avatar name={m.name}/><strong className="row-content">{m.name}{m.id === group.viewerId ? ' (you)' : ''}
+            {group.settlement?.mode === 'leader' && m.id === group.ownerId && <small>Settlement leader</small>}
+            {peer?.profile.username && <small>@{peer.profile.username}</small>}
+          </strong>
+          <div className="people-actions">
+            {peer && <FriendActions peer={peer} name={m.name} request={requestFriend}/>}
+            {manageInvite && group.inviteSlots?.includes(m.id) && <button className="secondary" onClick={() => manageInvite(m.id)}
+              aria-label={`Manage invite for ${m.name}`}>{group.issuedInvites?.some(i => i.memberId === m.id) ? 'Manage link' : 'Invite'}</button>}
+            {owner && m.id !== group.ownerId &&
+              <button className="text-action" aria-label={`Remove ${m.name}`} onClick={() => removeMember(m.id)}>Remove</button>}
+          </div>
+        </div>;
+      })}
+      {client && group.pendingInvites?.map(invite => <div className="row people-row" key={invite.id}>
+        <Avatar name={invite.name ?? who(group, invite.inviter)}/>
+        <span className="row-content">{invite.name ?? `Invited by ${who(group, invite.inviter)}`}<small>Invitation pending</small></span>
+        <InvitationActions cancel id={invite.id} client={client} refresh={refresh}/>
+      </div>)}
+    </div>
+    {!!archived.length && <p className="hint">Removed members: {archived.map(m => m.name).join(', ')}. Their past entries stay in the history.</p>}
   </>;
 }

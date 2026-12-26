@@ -2,6 +2,25 @@ import { expect, test } from '@playwright/test';
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
+test('preview reuses local friends without exposing a shared directory', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New group' }).click();
+  const create = page.getByRole('dialog', { name: 'New group' });
+  await create.getByLabel('Group name').fill('Weekend');
+  await expect(create.getByRole('searchbox')).toHaveCount(0);
+  await create.getByRole('checkbox', { name: 'Rahul' }).check();
+  await create.getByRole('checkbox', { name: 'Nisha' }).check();
+  await create.getByRole('button', { name: 'Create group' }).click();
+  await page.getByRole('link', { name: 'Members', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove Rahul' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add member' }).click();
+  const add = page.getByRole('dialog', { name: 'Add member' });
+  await expect(add.getByRole('checkbox', { name: 'Nisha' })).toHaveCount(0);
+  await add.getByRole('checkbox', { name: 'Priya' }).check();
+  await add.getByRole('button', { name: 'Add member' }).click();
+  await expect(page.getByRole('button', { name: 'Remove Priya' })).toBeVisible();
+});
+
 test('Social replaces Groups with Groups and Friends tabs and encrypted friend chat', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Social', exact: true }).click();

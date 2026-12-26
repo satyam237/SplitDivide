@@ -11,19 +11,21 @@ import { listFriends, listSharedFriends, profileRows, type ProfileFriend } from 
 import { Avatar, GroupArt } from '../../ui/elements';
 import { FriendChat } from './chat';
 import { SharedChat } from './shared-chat';
+import { FriendActions } from './friend-actions';
 import { ProfileDetails } from './profile';
 
 type FriendsProps = { groups: Group[]; client?: SocialClient };
 
 function useFriends({ groups, client }: FriendsProps) {
-  const { state, error, refresh } = useSocialState(client);
-  const friends = !state ? null : 'peers' in state ? listSharedFriends(groups, state.peers)
+  const { state, error, refresh, requestFriend } = useSocialState(client);
+  const friends: ProfileFriend[] | null = !state ? null : 'peers' in state ? listSharedFriends(groups, state.peers)
     : listFriends(groups).map(friend => ({ ...friend, profile: friendProfile(state, friend.key) }));
   const pending = error
     ? <div className="empty" role="alert">Couldn’t load friends.
       <button className="text-action" onClick={() => void refresh()}>Try again</button></div>
     : <p className="hint" role="status">Loading friends…</p>;
-  return { friends, pending, error };
+  const requests = state && 'peers' in state ? state.peers.filter(peer => peer.request === 'received') : [];
+  return { friends, pending, error, requests, requestFriend };
 }
 
 function FriendInvite({ client }: { client: SocialClient }) {
@@ -59,7 +61,7 @@ function FriendInvite({ client }: { client: SocialClient }) {
 }
 
 export function FriendList({ groups, client }: FriendsProps) {
-  const { friends, pending, error } = useFriends({ groups, client });
+  const { friends, pending, error, requests, requestFriend } = useFriends({ groups, client });
   if (!friends || error) return pending;
   if (!friends.length) return <>
     {client && <FriendInvite client={client}/>}
@@ -70,8 +72,14 @@ export function FriendList({ groups, client }: FriendsProps) {
   </>;
   return <>
     {client && <FriendInvite client={client}/>}
+    {!!requests.length && <section aria-label="Friend requests" className="panel mt-4">
+      {requests.map(peer => <div key={peer.id} className="row people-row">
+        <strong className="row-content">{peer.name} sent a friend request</strong>
+        <FriendActions peer={peer} name={peer.name ?? 'Group contact'} request={requestFriend}/>
+      </div>)}
+    </section>}
     <p className="hint social-hint">{client
-      ? 'Chat with people who have joined your groups or accepted your friend invite. Use the group names to check who you’re messaging.'
+      ? 'Friends can join your groups directly. To become friends with a group contact, choose Add friend in the group’s Members tab.'
       : 'Local preview only. Messages stay in this browser.'}</p>
     <div className="panel">{friends.map(friend => {
       const username = profileRows(friend.name, friend.profile).find(row => row.field === 'username')?.value;
@@ -81,7 +89,7 @@ export function FriendList({ groups, client }: FriendsProps) {
         <Avatar name={friend.name}/>
         <span className="row-content">
           <strong>{friend.name}</strong>
-          <small>{count ? `${count} common ${count === 1 ? 'group' : 'groups'}` : 'Direct friend'}{username ? ` · @${username}` : ''}</small>
+          <small>{client && count > 0 && (friend.direct ? 'Friend · ' : 'Group contact · ')}{count ? `${count} common ${count === 1 ? 'group' : 'groups'}` : 'Direct friend'}{username ? ` · @${username}` : ''}</small>
           {client && count > 0 && <small>{friend.groups.map(group => group.name).join(' · ')}</small>}
         </span>
         <ChevronRight className="chevron" size={18} aria-hidden="true"/>

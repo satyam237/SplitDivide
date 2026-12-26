@@ -34,7 +34,7 @@ export function listFriends(groups: Group[]): FriendSummary[] {
     a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.key.localeCompare(b.key));
 }
 
-export type ProfileFriend = FriendSummary & { profile: PublicProfile };
+export type ProfileFriend = FriendSummary & { profile: PublicProfile; direct?: boolean };
 
 /** The directory vouches for the account. The ledger supplies only its group labels. */
 export function listSharedFriends(groups: Group[], peers: SocialPeer[]): ProfileFriend[] {
@@ -52,7 +52,7 @@ export function listSharedFriends(groups: Group[], peers: SocialPeer[]): Profile
       common.push(group);
     }
     if (common.length || peer.friend) {
-      friends.push({ key: peer.id, name: name || 'Friend', groups: common, profile: peer.profile });
+      friends.push({ key: peer.id, name: name || 'Friend', groups: common, profile: peer.profile, direct: peer.friend });
     }
   }
   return friends.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.key.localeCompare(b.key));

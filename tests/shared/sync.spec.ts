@@ -22,6 +22,57 @@ function deferred() {
   return { promise, resolve };
 }
 
+async function exerciseGroupPeople(owner: Page, guest: Page, outsider: Page, groupPath: string) {
+  // Rahul is an invite-link member. Only he and Outsider are direct friends.
+  await guest.goto('/?view=social&tab=friends');
+  await guest.getByRole('button', { name: 'Create friend invite link' }).click();
+  await outsider.goto(await guest.getByLabel('Friend invite link').inputValue());
+  await outsider.getByRole('button', { name: 'Add friend' }).click();
+  await expect(outsider.locator('.friend-row')).toContainText('Rahul');
+
+  // Combine a friend with a public directory selection on a phone-sized screen.
+  await outsider.setViewportSize({ width: 390, height: 844 });
+  await outsider.getByRole('main').getByRole('button', { name: 'New group' }).click();
+  const create = outsider.getByRole('dialog', { name: 'New group' });
+  await create.getByLabel('Group name').fill('Next trip');
+  await create.getByRole('checkbox', { name: /Rahul/ }).check();
+  await create.getByLabel('Search friends and directory').fill('@owner.test');
+  await create.getByRole('checkbox', { name: /owner.test.*Directory/ }).check();
+  await expect(create.getByRole('button', { name: 'Deselect Rahul' })).toBeVisible();
+  await create.getByRole('button', { name: 'Create group' }).click();
+  await expect(outsider.getByRole('heading', { name: 'Next trip' })).toBeVisible();
+  await outsider.getByRole('link', { name: 'Members' }).click();
+  await expect(outsider.getByText('Invitation pending')).toBeVisible();
+
+  const members = `/${groupPath}&tab=members`;
+  await Promise.all([guest.goto(members), owner.goto(members)]);
+  await expect(guest.getByText('Only the owner can add people.')).toBeVisible();
+  await expect(guest.getByRole('button', { name: 'Add member' })).toHaveCount(0);
+  await owner.getByRole('button', { name: 'Group permissions' }).click();
+  await owner.getByLabel('Let all members add people').check();
+  await owner.getByRole('button', { name: 'Save permissions' }).click();
+  await guest.getByRole('button', { name: 'Add member' }).click();
+  const add = guest.getByRole('dialog', { name: 'Add member' });
+  await expect(add.getByRole('checkbox', { name: /Satyam/ })).toHaveCount(0);
+  await add.getByRole('checkbox', { name: /Outsider/ }).check();
+  await add.getByRole('button', { name: 'Add member' }).click();
+  await expect(owner.getByRole('button', { name: 'Add Outsider as friend' })).toBeVisible();
+
+  await owner.goto('/');
+  await expect(owner.getByText('Outsider invited you to Next trip')).toBeVisible();
+  await owner.getByRole('button', { name: 'Join group' }).click();
+  await expect(outsider.getByText('Invitation pending')).toHaveCount(0);
+  await owner.getByRole('link', { name: /Next trip/ }).click();
+  await owner.getByRole('link', { name: 'Members', exact: true }).click();
+  await owner.getByRole('button', { name: 'Add Outsider as friend' }).click();
+  await expect(owner.getByRole('button', { name: 'Cancel friend request to Outsider' })).toBeVisible();
+  await outsider.goto('/?view=social&tab=friends');
+  await outsider.getByRole('button', { name: 'Accept friend request from Satyam' }).click();
+  await expect(outsider.getByRole('region', { name: 'Friend requests' })).toHaveCount(0);
+  await owner.reload();
+  await expect(owner.locator('.people-row').filter({ hasText: 'Outsider' })).toContainText('Friends');
+}
+
 test('private hints converge across devices and accounts; stale, rejected and disconnected reads are safe', async ({ browser, baseURL, request }) => {
   test.setTimeout(90_000);
   const db = await PGlite.create();
@@ -355,6 +406,8 @@ test('private hints converge across devices and accounts; stale, rejected and di
     await expect(device.getByText('@owner.test')).toHaveCount(0);
     await expect(device.getByText(reply)).toHaveCount(0);
     expect(await device.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('splitdvide:')))).toEqual([]);
+    await test.step('shared member picker, delegated adds and friendship consent', () =>
+      exerciseGroupPeople(owner, guest, outsider, groupPath));
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     await db.close();

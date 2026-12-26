@@ -7,6 +7,7 @@ import {
 import { LedgerError, type Account } from '../../contracts/shared';
 import { privateVisibility, toPublicProfile, type AccountProfile } from '../../contracts/social';
 import type { Connection, Database } from './store';
+import { searchPeople } from './people';
 import { rateLimit } from './ratelimit';
 
 type Profile = { id: string; profile: AccountProfile | null };
@@ -29,7 +30,7 @@ function profileOrDefault(profile: AccountProfile | null): AccountProfile {
 
 async function directory(tx: Connection, accountId: string, self: Profile): Promise<Directory> {
   const rows = await tx.query<Profile & {
-    name: string; memberships: SocialPeer['memberships']; friend: boolean;
+    name: string; memberships: SocialPeer['memberships']; friend: boolean; request: SocialPeer['request'];
   }>(`
     WITH peers AS (
       SELECT p.id, p.profile, a.profile AS name,
@@ -42,24 +43,28 @@ async function directory(tx: Connection, accountId: string, self: Profile): Prom
         EXISTS (
           SELECT 1 FROM splitdvide_private.friendships f
           WHERE (f.account_a = $1 AND f.account_b = a.id) OR (f.account_b = $1 AND f.account_a = a.id)
-        ) AS friend
+        ) AS friend,
+        (SELECT CASE WHEN r.sender = $1 THEN 'sent' ELSE 'received' END
+         FROM splitdvide_private.friend_requests r
+         WHERE (r.sender = $1 AND r.recipient = a.id) OR (r.recipient = $1 AND r.sender = a.id)
+         LIMIT 1) AS request
       FROM splitdvide_private.accounts a
       JOIN splitdvide_private.social_profiles p ON p.account_id = a.id
       WHERE a.id <> $1
     )
-    SELECT id, name, profile, memberships, friend FROM peers
+    SELECT id, name, profile, memberships, friend, request FROM peers
     WHERE friend = true OR jsonb_array_length(memberships) > 0
     ORDER BY id
   `, [accountId]);
   return {
     selfId: self.id, account: profileOrDefault(self.profile),
-    peers: rows.map(({ id, name, memberships, friend, profile }) => {
+    peers: rows.map(({ id, name, memberships, friend, request, profile }) => {
       const visible = toPublicProfile(profileOrDefault(profile));
       // Preserve the existing "Private" badge without exposing the underlying value.
       for (const field of ['username', 'email', 'phone'] as const) {
         if (visible.visibility[field] !== 'public') visible[field] = '';
       }
-      return { id, name, memberships, profile: visible, ...(friend ? { friend: true } : {}) };
+      return { id, name, memberships, profile: visible, ...(friend ? { friend: true } : request ? { request } : {}) };
     }),
   };
 }
@@ -85,12 +90,62 @@ async function acceptFriend(tx: Connection, accountId: string, self: Profile, to
     WHERE token_hash = $1 AND expires_at > clock_timestamp() FOR UPDATE
   `, [hash]);
   if (!invite || invite.inviterId === accountId) throw new LedgerError('forbidden');
-  const [accountA, accountB] = [accountId, invite.inviterId].sort();
+  await befriend(tx, accountId, invite.inviterId);
+  await tx.query('DELETE FROM splitdvide_private.friend_invites WHERE token_hash = $1', [hash]);
+  return directory(tx, accountId, self);
+}
+
+async function befriend(tx: Connection, first: string, second: string) {
+  const [accountA, accountB] = [first, second].sort();
   await tx.query(`
     INSERT INTO splitdvide_private.friendships (account_a, account_b) VALUES ($1, $2)
     ON CONFLICT DO NOTHING
   `, [accountA, accountB]);
-  await tx.query('DELETE FROM splitdvide_private.friend_invites WHERE token_hash = $1', [hash]);
+  await clearRequests(tx, first, second);
+}
+
+async function clearRequests(tx: Connection, first: string, second: string) {
+  await tx.query(`
+    DELETE FROM splitdvide_private.friend_requests
+    WHERE (sender = $1 AND recipient = $2) OR (sender = $2 AND recipient = $1)
+  `, [first, second]);
+}
+
+async function friendRequest(tx: Connection, accountId: string, self: Profile,
+  input: Extract<SocialRequest, { type: 'friendRequest' }>) {
+  // Serialize requests in both directions. A public search result alone is
+  // never sufficient to request a lasting friendship or gain chat access.
+  const profiles = await tx.query<{ id: string; accountId: string }>(`
+    SELECT id, account_id AS "accountId" FROM splitdvide_private.social_profiles
+    WHERE id IN ($1, $2) ORDER BY id FOR UPDATE
+  `, [self.id, input.peerId]);
+  const other = profiles.find(row => row.id !== self.id)?.accountId;
+  if (!other) throw new LedgerError('forbidden');
+  const [shared] = await tx.query(`
+    SELECT 1 FROM splitdvide_private.members me
+    JOIN splitdvide_private.members them ON them.group_id = me.group_id
+    WHERE me.account_id = $1 AND them.account_id = $2 AND me.removed_at IS NULL AND them.removed_at IS NULL
+    ORDER BY me.group_id LIMIT 1 FOR SHARE OF me, them
+  `, [accountId, other]);
+  if (!shared) throw new LedgerError('forbidden');
+  if (input.action === 'dismiss') {
+    await clearRequests(tx, accountId, other);
+  } else {
+    const [incoming] = await tx.query(
+      'SELECT 1 FROM splitdvide_private.friend_requests WHERE sender = $2 AND recipient = $1', [accountId, other]);
+    if (input.action === 'accept') {
+      if (!incoming) throw new LedgerError('forbidden');
+      await befriend(tx, accountId, other);
+    } else if (!incoming) {
+      await tx.query(`
+        INSERT INTO splitdvide_private.friend_requests (sender, recipient)
+        SELECT $1, $2 WHERE NOT EXISTS (
+          SELECT 1 FROM splitdvide_private.friendships WHERE
+            (account_a = $1 AND account_b = $2) OR (account_a = $2 AND account_b = $1))
+        ON CONFLICT DO NOTHING
+      `, [accountId, other]);
+    }
+  }
   return directory(tx, accountId, self);
 }
 
@@ -203,6 +258,12 @@ export function createSocialStore(db: Database) {
             await tx.query('UPDATE splitdvide_private.social_profiles SET profile = $2::text::jsonb WHERE id = $1',
               [self.id, JSON.stringify(input.account)]);
             return directory(tx, account.id, { ...self, profile: input.account });
+          case 'searchPeople':
+            await rateLimit(tx, 'people-search:' + account.id, 60, 60);
+            return searchPeople(tx, account.id, input.query);
+          case 'friendRequest':
+            await rateLimit(tx, 'friend-request:' + account.id, 60, 3600);
+            return friendRequest(tx, account.id, self, input);
           case 'directory':
             return directory(tx, account.id, self);
           case 'send':

@@ -120,7 +120,7 @@ function AccountForm({ profile, save, onDone, initial, updateAccount }: {
     </label>
     <fieldset className="visibility-list">
       <legend>Visible to friends</legend>
-      <p className="hint">Turn on only what you want other people to see on your public profile.</p>
+      <p className="hint">People can find you in the directory by your public name or username. Only turn on details you want to share.</p>
       {profileFields.map(field => <label className="visibility-item" key={field}>
         <span className="row-content">
           <strong>{fieldCopy[field].label}</strong>

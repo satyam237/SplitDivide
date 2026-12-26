@@ -2,6 +2,7 @@ import { MAX_ATTACHMENTS } from '../contracts/attachments';
 import type { Command, Entry, Expense, ExpenseAttachment, ExpenseRevision, Group, Guest, Ledger, PayerPart, PaymentEntry, PersonalEntry, ReceiptItem, Share } from '../contracts/ledger';
 import { appendRevision, expenseRevisions, expenseValues } from './expense';
 import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, splitEqual } from './money';
+import { canAddMembers, memberLabels } from './membership';
 import { localDate } from './dates';
 
 /** Resolve member shares and one-off people together. The payer fronts the one-off total. */
@@ -71,7 +72,7 @@ function normalizeItems(items: ReceiptItem[] | null | undefined, group: Group): 
   return resolved;
 }
 
-function addToGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string): Group {
+function addToGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string, linked?: string[]): Group {
   if (command.revision !== group.revision) throw new Error('This group changed. Review the new balances and try again.');
   const updated = { ...group, sample: false, revision: group.revision + 1 };
   if (command.type === 'setSettlementRoute') {
@@ -83,7 +84,17 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
       kind: 'settlementRoute', id, creatorId: group.viewerId, mode: command.mode, createdAt: new Date().toISOString(),
     } };
   }
-  if (command.type === 'addMember') {
+  if (command.type === 'setMemberAccess') {
+    if (group.viewerId !== group.ownerId) throw new Error('Only the group creator can change member permissions.');
+    return { ...updated, membersCanAdd: command.membersCanAdd };
+  }
+  if (command.type === 'addPeople' || command.type === 'addMember') {
+    if (!canAddMembers(group)) throw new Error('Only the group creator can add members.');
+    if (command.type === 'addPeople') {
+      if (!linked || group.members.length + command.peerIds.length > 50) throw new Error('Check the selected members.');
+      const names = memberLabels(activeMembers(group).map(member => member.name), linked);
+      return { ...updated, members: [...group.members, ...names.map((name, i) => ({ id: `${id}-${i}`, name }))] };
+    }
     if (group.members.length >= 50) throw new Error('This group already has 50 people.');
     if (activeMembers(group).some(member => member.name.toLowerCase() === command.name.trim().toLowerCase())) {
       throw new Error('Use a name not already in the group.');
@@ -185,14 +196,18 @@ function personalValues(command: Extract<Command, { type: 'addPersonal' | 'revis
 }
 
 /** Apply a validated command to an authorized snapshot. Never mutate the caller's state. */
-export function apply(ledger: Ledger, command: Command, operationId: string): Ledger {
+export function apply(ledger: Ledger, command: Command, operationId: string, linked?: string[]): Ledger {
   const { profile, groups, personal } = ledger;
   switch (command.type) {
     case 'createGroup': {
-      const members = [profile, ...command.names].map((name, i) => ({ id: `${operationId}-${i}`, name }));
+      const names = [profile, ...command.names];
+      if ((command.peerIds && !linked) || names.length + (command.peerIds?.length ?? 0) > 50 ||
+          new Set(names.map(name => name.toLowerCase())).size !== names.length) throw new Error('Check the group members.');
+      const members = [...names, ...memberLabels(names, linked ?? [])].map((name, i) => ({ id: `${operationId}-${i}`, name }));
       const group: Group = {
         id: operationId, name: command.name, theme: command.theme, currency: command.currency ?? 'INR', sample: false,
         viewerId: members[0].id, ownerId: members[0].id, members, entries: [], revision: 0,
+        membersCanAdd: command.membersCanAdd ?? false,
       };
       return { profile, groups: [group, ...groups], personal };
     }
@@ -232,6 +247,6 @@ export function apply(ledger: Ledger, command: Command, operationId: string): Le
     }
     default:
       if (!groups.some(g => g.id === command.groupId)) throw new Error('Group not found.');
-      return { profile, groups: groups.map(g => g.id === command.groupId ? addToGroup(g, command, operationId) : g), personal };
+      return { profile, groups: groups.map(g => g.id === command.groupId ? addToGroup(g, command, operationId, linked) : g), personal };
   }
 }

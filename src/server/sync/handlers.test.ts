@@ -15,7 +15,7 @@ function setup() {
   const store = {
     read: vi.fn(async () => ledger), write: vi.fn(async () => ledger),
     issue: vi.fn(async () => ({ token: 'a'.repeat(43), expiresAt: '2026-12-01T00:00:00.000Z' })),
-    revoke: vi.fn(async () => {}), claim: vi.fn(async () => ledger),
+    respond: vi.fn(async () => {}), revoke: vi.fn(async () => {}), claim: vi.fn(async () => ledger),
     putAttachment: vi.fn(async () => ({ id: 'file-1', name: 'bill.png', type: 'image/png' as const, size: 8 })),
     getAttachment: vi.fn(async () => ({ meta: { id: 'file-1', name: 'bill.png', type: 'image/png' as const, size: 8 },
       bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) })),

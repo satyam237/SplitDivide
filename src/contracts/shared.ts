@@ -1,3 +1,4 @@
+import type { InvitationResponse } from './sync';
 import type { Ledger, WriteRequest } from './ledger';
 import type { AttachmentMeta, AttachmentType } from './attachments';
 
@@ -9,6 +10,7 @@ export type StoredAttachment = { meta: AttachmentMeta; bytes: Uint8Array };
 export interface SharedStore {
   read(account: Account): Promise<Ledger>;
   write(account: Account, request: WriteRequest): Promise<Ledger>;
+  respond(account: Account, input: InvitationResponse): Promise<void>;
   issue(account: Account, target: InviteTarget): Promise<{ token: string; expiresAt: string }>;
   revoke(account: Account, target: InviteTarget): Promise<void>;
   claim(account: Account, token: string): Promise<Ledger>;

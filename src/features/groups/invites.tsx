@@ -1,9 +1,45 @@
 import { useState, useSyncExternalStore } from 'react';
 import type { SharedClient } from '../../client/shared';
-import type { Group } from '../../contracts/ledger';
+import type { InvitationResponse } from '../../contracts/sync';
+import type { Group, Ledger } from '../../contracts/ledger';
 import { inviteToken } from '../../contracts/sync';
 import { Form } from '../../ui/form';
 import { Sheet } from '../../ui/elements';
+
+type ResponseProps = { client: SharedClient; refresh: () => void };
+
+export function InvitationActions({ client, refresh, id, cancel = false }: ResponseProps & { id: string; cancel?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function respond(decision: InvitationResponse['decision']) {
+    setBusy(true); setError('');
+    try { await client.respond(id, decision); }
+    catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Couldn’t update the invitation.');
+      setBusy(false);
+    } finally { refresh(); }
+  }
+  return <div className="people-actions">
+    {cancel ? <button className="text-action" disabled={busy} onClick={() => void respond('cancel')}>Cancel invite</button>
+      : <>
+        <button className="primary" disabled={busy} onClick={() => void respond('join')}>Join group</button>
+        <button className="text-action" disabled={busy} onClick={() => void respond('decline')}>Decline</button>
+      </>}
+    {error && <small className="error" role="alert">{error}</small>}
+  </div>;
+}
+
+export function GroupInvitations({ invites, ...actions }: ResponseProps & { invites: NonNullable<Ledger['groupInvites']> }) {
+  return <section className="panel group-invitations" aria-label="Group invitations">
+    {invites.map(invite => <div className="row people-row" key={invite.id}>
+      <div className="row-content">
+        <strong>{invite.inviter} invited you to {invite.groupName}</strong>
+        <small>Join to share your display name and see the group’s full history. Expires {new Date(invite.expiresAt).toLocaleDateString()}.</small>
+      </div>
+      <InvitationActions id={invite.id} {...actions}/>
+    </div>)}
+  </section>;
+}
 
 function subscribe(callback: () => void) {
   window.addEventListener('hashchange', callback);

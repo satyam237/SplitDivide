@@ -69,20 +69,28 @@ const group = z.object({
   revision: z.int().nonnegative(), sample: z.boolean(),
   // Member slot, not an auth ID. Missing only on snapshots saved before routing.
   ownerId: id.optional(), settlement: settlementRoute.nullish(),
-  // Only an owner receives the unclaimed slot IDs. No provider identities are exposed.
+  membersCanAdd: z.boolean().optional(),
+  pendingCount: z.int().nonnegative().optional(),
+  pendingInvites: z.array(z.object({ id: z.uuid(), inviter: id, name: personName.optional(), peerId: z.uuid().optional() })).optional(),
+  // Only slots this viewer can manage. No provider identities are exposed.
   inviteSlots: z.array(id).nullish(),
   issuedInvites: z.array(z.object({ memberId: id, expiresAt: z.iso.datetime() })).nullish(),
 });
 export const ledgerSchema = z.object({ profile: personName, groups: z.array(group),
+  groupInvites: z.array(z.object({ id: z.uuid(), groupName, inviter: personName, expiresAt: z.iso.datetime() })).optional(),
   // Shared reads report storage availability. Older snapshots and preview omit this.
   personalEnabled: z.boolean().optional(),
   attachmentsEnabled: z.boolean().optional(),
   // Private to the signed-in account. Older stored snapshots default to an empty list.
   personal: z.array(personalEntry).max(1000).default([]) });
 const targeted = z.object({ groupId: id, revision: z.int().nonnegative() });
+const peerIds = z.array(z.uuid().toLowerCase()).min(1).max(49).refine(ids => new Set(ids).size === ids.length);
 export const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('createGroup'), name: groupName, theme: z.enum(themes),
-    currency: currency.optional(), names: z.array(personName).max(49) }),
+    currency: currency.optional(), names: z.array(personName).max(49),
+    peerIds: peerIds.optional(), membersCanAdd: z.boolean().optional() }),
+  targeted.extend({ type: z.literal('addPeople'), peerIds }),
+  targeted.extend({ type: z.literal('setMemberAccess'), membersCanAdd: z.boolean() }),
   targeted.extend({ type: z.literal('addMember'), name: personName }),
   z.object({ type: z.literal('removeMember'), groupId: id, revision: z.int().nonnegative(), memberId: id }),
   targeted.extend({ type: z.literal('addExpense'), date: z.iso.date(), ...expenseFields.shape }),

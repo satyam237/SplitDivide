@@ -1,6 +1,10 @@
 # Shared ledger setup
 
-Shared profiles and direct messages require `supabase/migrations/20261217180000_social_messaging.sql`. It creates three private, RLS-protected tables for profiles, device public keys and encrypted messages. Keep these tables out of the Data API. The server authenticates each request and verifies that both accounts still have claimed slots in at least one common group. Profile visibility applies to contact fields. A member's existing group name remains visible in the group ledger.
+Apply `supabase/migrations/20261226112041_group_people.sql` **before deploying the updated app**. Both ledger and social reads require it. Existing groups stay owner-only. Owners can allow additions under Members → Group permissions. Turning permission off cancels other members’ unused links and pending invitations.
+
+Confirmed friends join directly. Directory search matches only names and usernames marked public. Other accounts receive a seven-day invitation on Home and Social; they cannot see the ledger or participate in splits until they join. Friend requests require a shared group and explicit acceptance. Typed names still create unlinked slots.
+
+Shared profiles and direct messages require `supabase/migrations/20261217180000_social_messaging.sql`. It creates three private, RLS-protected tables for profiles, device public keys and encrypted messages. Keep these tables out of the Data API. The server authenticates each request and verifies that chat participants are direct friends or have claimed slots in at least one common group. Profile visibility applies to contact fields. A member's existing group name remains visible in the group ledger.
 
 Each account has a separate social UUID and can register up to 12 immutable device keys. The server stores one encrypted copy per registered device, plus routing IDs and a timestamp. The conversation endpoint returns the latest 100 messages in chronological order. Newly registered devices cannot decrypt earlier messages. Messages are retained beyond that read window. Losing a device key loses access to its copies. Plan device retirement and message retention before a wider rollout. No message data goes through ledger broadcasts.
 

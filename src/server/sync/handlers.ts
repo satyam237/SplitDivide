@@ -140,7 +140,8 @@ export function createSyncHandler(deps: SyncDeps, target: 'ledger' | 'invites') 
       if (!input.success) throw new LedgerError('invalid');
       const invite = input.data;
       if (invite.action === 'issue') return syncResponse(await store.issue(account, invite));
-      if (invite.action === 'revoke') await store.revoke(account, invite);
+      if (invite.action === 'respond') await store.respond(account, invite);
+      else if (invite.action === 'revoke') await store.revoke(account, invite);
       else await store.claim(account, invite.token);
       return syncResponse(ack);
     } catch (error) {

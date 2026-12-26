@@ -20,10 +20,10 @@ import { VoidExpense } from '../features/expenses/void';
 import { GroupDetail } from '../features/groups/detail';
 import { Insights } from '../features/insights';
 import { InstallApp } from '../features/install';
-import { ClaimInvite, ManageInvite, clearInviteLink, useInviteLink } from '../features/groups/invites';
+import { ClaimInvite, GroupInvitations, ManageInvite, clearInviteLink, useInviteLink } from '../features/groups/invites';
 import { SharedWorkspace } from '../features/identity/workspace';
 import { PasswordSettings } from '../features/identity/password';
-import { NewGroup, NewMember } from '../features/groups/forms';
+import { MemberAccess, NewGroup, NewMember } from '../features/groups/forms';
 import { GroupList, Summary } from '../features/home/overview';
 import { PersonalForm, DeleteRecord } from '../features/personal/form';
 import { PersonalLedger, RecordDetail } from '../features/personal/ledger';
@@ -49,7 +49,7 @@ const pages = [
 const views = [...pages, { id: 'you', label: 'You', icon: CircleUserRound, href: '/?view=you' }];
 
 type Modal = { kind: 'New group' | 'Account' | 'Remove sample groups' }
-  | { kind: 'Add member'; group: Group }
+  | { kind: 'Add member' | 'Group permissions'; group: Group }
   | { kind: 'Remove member'; group: Group; memberId: string }
   | { kind: 'Delete account' }
   | { kind: 'Group invite'; group: Group; memberId: string }
@@ -157,6 +157,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       </button>
     </div>}
     {group ? <GroupDetail group={group} tab={tab === 'balances' || tab === 'members' ? tab : 'expenses'}
+      client={shared} refresh={refresh} permissions={() => open({ kind: 'Group permissions', group })}
       addMember={() => open({ kind: 'Add member', group })} addExpense={add} inspect={inspect}
       manageInvite={shared ? memberId => open({ kind: 'Group invite', group, memberId }) : undefined}
       removeMember={member => open({ kind: 'Remove member', group, memberId: member })}
@@ -175,6 +176,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
           {page.id !== 'personal' && !!groups.length && <button className="primary desktop-add" onClick={add}><Plus/>Add expense</button>}
         </div>}
       </header>
+      {shared && !!query.data.groupInvites?.length && (page.id === 'home' || page.id === 'social') &&
+        <GroupInvitations invites={query.data.groupInvites} client={shared} refresh={refresh}/>}
       {page.id === 'you' ? <section className="profile-panel">
         <YouAccount client={shared?.social} profile={profile} onEdit={() => open({ kind: 'Account' })}/>
         <InstallApp/>
@@ -233,9 +236,10 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       open(null); router.replace('/?view=social&tab=friends');
     }}/>}
     {modal && !(shared && token) && <Sheet key={modal.kind} title={modal.kind} busy={saving} close={() => open(null)}>
-      {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} shared={!!shared}/>}
+      {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} groups={groups} client={shared?.social}/>}
       {modal.kind === 'Account' && <AccountSettings client={shared?.social} profile={profile} save={save} onDone={() => open(null)}/>}
-      {modal.kind === 'Add member' && modalGroup && <NewMember group={modalGroup} save={submit}/>}
+      {modal.kind === 'Add member' && modalGroup && <NewMember group={modalGroup} save={submit} groups={groups} client={shared?.social}/>}
+      {modal.kind === 'Group permissions' && modalGroup && <MemberAccess group={modalGroup} save={submit}/>}
       {modal.kind === 'Remove member' && modalGroup && <Form label="Remove member" submit={() => submit({
         type: 'removeMember', groupId: modalGroup.id, revision: modalGroup.revision, memberId: modal.memberId,
       })}>

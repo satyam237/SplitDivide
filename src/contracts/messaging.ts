@@ -10,7 +10,14 @@ const device = z.strictObject({
 });
 const membership = z.strictObject({ groupId: z.string().min(1).max(64), memberId: z.string().min(1).max(64) });
 const peer = z.strictObject({ id, memberships: z.array(membership), profile: publicProfileSchema,
-  name: z.string().min(1).max(36).optional(), friend: z.boolean().optional() });
+  name: z.string().min(1).max(36).optional(), friend: z.boolean().optional(),
+  request: z.enum(['sent', 'received']).optional() });
+export const peopleSchema = z.array(z.strictObject({
+  id, name: z.string().min(1).max(36), username: z.string().max(30),
+})).max(20);
+export type Person = z.infer<typeof peopleSchema>[number];
+const friendAction = z.enum(['send', 'accept', 'dismiss']);
+export type FriendAction = z.infer<typeof friendAction>;
 export const friendInviteSchema = z.strictObject({
   token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresAt: z.iso.datetime(),
 });
@@ -30,6 +37,8 @@ export const conversationSchema = z.strictObject({
 });
 export const socialRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('directory') }),
+  z.strictObject({ type: z.literal('searchPeople'), query: z.string().trim().min(2).max(36).regex(/^[^\u0000\uD800-\uDFFF]+$/u) }),
+  z.strictObject({ type: z.literal('friendRequest'), peerId: id, action: friendAction }),
   z.strictObject({ type: z.literal('profile'), account: accountProfileSchema.strict() }),
   z.strictObject({ type: z.literal('register'), device }),
   z.strictObject({ type: z.literal('conversation'), peerId: id }),
@@ -45,10 +54,12 @@ export type OutboundMessage = z.infer<typeof outbound>;
 export type StoredMessage = z.infer<typeof stored>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type SocialRequest = z.infer<typeof socialRequestSchema>;
-export type SocialResponse = Directory | Conversation | z.infer<typeof friendInviteSchema> | z.infer<typeof syncAck>;
+export type SocialResponse = Person[] | Directory | Conversation | z.infer<typeof friendInviteSchema> | z.infer<typeof syncAck>;
 export interface SocialClient {
   accountId: string;
   directory(signal?: AbortSignal): Promise<Directory>;
+  searchPeople(query: string, signal?: AbortSignal): Promise<Person[]>;
+  friendRequest(peerId: string, action: FriendAction): Promise<Directory>;
   profile(account: AccountProfile): Promise<Directory>;
   register(device: SocialDevice): Promise<void>;
   conversation(peerId: string, signal?: AbortSignal): Promise<Conversation>;

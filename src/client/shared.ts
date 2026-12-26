@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { attachmentMetaSchema, MAX_ATTACHMENT_BYTES, type AttachmentClient, type AttachmentMeta } from '../contracts/attachments';
 import { ledgerSchema, type WriteRequest } from '../contracts/ledger';
 import type { InviteTarget } from '../contracts/shared';
-import { issuedInvite, syncAck } from '../contracts/sync';
-import { conversationSchema, directorySchema, friendInviteSchema, type SocialClient } from '../contracts/messaging';
+import { issuedInvite, syncAck, type InvitationResponse } from '../contracts/sync';
+import { conversationSchema, directorySchema, friendInviteSchema, peopleSchema, type SocialClient } from '../contracts/messaging';
 import { scheduleStateSchema, type ScheduleRequest, type ScheduleState } from '../contracts/schedule';
 
 const messages = {
@@ -112,6 +112,8 @@ export function createSharedClient(accountId: string, token: () => string | null
   const social: SocialClient = {
     accountId,
     directory: signal => send('social', directorySchema, { type: 'directory' }, signal),
+    searchPeople: (query, signal) => send('social', peopleSchema, { type: 'searchPeople', query }, signal),
+    friendRequest: (peerId, action) => send('social', directorySchema, { type: 'friendRequest', peerId, action }),
     profile: account => send('social', directorySchema, { type: 'profile', account }),
     register: async device => { await send('social', syncAck, { type: 'register', device }); },
     conversation: (peerId, signal) => send('social', conversationSchema, { type: 'conversation', peerId }, signal),
@@ -152,6 +154,7 @@ export function createSharedClient(accountId: string, token: () => string | null
     write: (request: WriteRequest) => send('ledger', syncAck, request),
     issue: (target: InviteTarget) => send('invites', issuedInvite, { action: 'issue', ...target }),
     revoke: (target: InviteTarget) => send('invites', syncAck, { action: 'revoke', ...target }),
+    respond: (id: string, decision: InvitationResponse['decision']) => send('invites', syncAck, { action: 'respond', id, decision }),
     claim: (token: string) => send('invites', syncAck, { action: 'claim', token, confirmed: true }),
   };
 }

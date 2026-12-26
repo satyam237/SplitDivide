@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Directory, SocialClient } from '../contracts/messaging';
+import type { Directory, FriendAction, SocialClient } from '../contracts/messaging';
 import type { AccountProfile, SocialState } from '../contracts/social';
 import { socialChangedEvent, socialSource, socialStorageKey } from './social';
 
@@ -33,12 +33,19 @@ export function useSocialState(client?: SocialClient) {
     };
   }, [cache, client, key]);
 
-  async function updateAccount(input: AccountProfile) {
-    const next = await source.profile(input);
+  async function replace(next: Directory | SocialState) {
     // A read that started before this write must not undo the new visibility.
     await cache.cancelQueries({ queryKey: key, exact: true });
     if (cache.getQueryState(key)) cache.setQueryData(key, next);
   }
 
-  return { state: query.data, error: query.isError, updateAccount, refresh: query.refetch };
+  async function updateAccount(input: AccountProfile) {
+    await replace(await source.profile(input));
+  }
+
+  async function requestFriend(peerId: string, action: FriendAction) {
+    if (client) await replace(await client.friendRequest(peerId, action));
+  }
+
+  return { state: query.data, error: query.isError, updateAccount, requestFriend, refresh: query.refetch };
 }
