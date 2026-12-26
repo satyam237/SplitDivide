@@ -18,9 +18,12 @@ export const peopleSchema = z.array(z.strictObject({
 export type Person = z.infer<typeof peopleSchema>[number];
 const friendAction = z.enum(['send', 'accept', 'dismiss']);
 export type FriendAction = z.infer<typeof friendAction>;
+const friendInviteToken = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const friendInviteSchema = z.strictObject({
-  token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), expiresAt: z.iso.datetime(),
+  token: friendInviteToken, expiresAt: z.iso.datetime(),
 });
+export const friendInviteStatusSchema = z.strictObject({ alreadyAdded: z.boolean() });
+type FriendInviteStatus = z.infer<typeof friendInviteStatusSchema>;
 export const directorySchema = z.strictObject({ selfId: id, account: accountProfileSchema, peers: z.array(peer) });
 
 // Only encrypted copies travel over the wire. Reject accidental plaintext or private-key fields.
@@ -44,7 +47,8 @@ export const socialRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('conversation'), peerId: id }),
   z.strictObject({ type: z.literal('send'), peerId: id, message: outbound }),
   z.strictObject({ type: z.literal('friendInvite') }),
-  z.strictObject({ type: z.literal('acceptFriend'), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+  z.strictObject({ type: z.literal('friendInviteStatus'), token: friendInviteToken }),
+  z.strictObject({ type: z.literal('acceptFriend'), token: friendInviteToken }),
 ]);
 export type SocialDevice = z.infer<typeof device>;
 export type SocialPeer = z.infer<typeof peer>;
@@ -54,7 +58,8 @@ export type OutboundMessage = z.infer<typeof outbound>;
 export type StoredMessage = z.infer<typeof stored>;
 export type Conversation = z.infer<typeof conversationSchema>;
 export type SocialRequest = z.infer<typeof socialRequestSchema>;
-export type SocialResponse = Person[] | Directory | Conversation | z.infer<typeof friendInviteSchema> | z.infer<typeof syncAck>;
+export type SocialResponse = Person[] | Directory | Conversation | FriendInviteStatus
+  | z.infer<typeof friendInviteSchema> | z.infer<typeof syncAck>;
 export interface SocialClient {
   accountId: string;
   directory(signal?: AbortSignal): Promise<Directory>;
@@ -65,5 +70,6 @@ export interface SocialClient {
   conversation(peerId: string, signal?: AbortSignal): Promise<Conversation>;
   send(peerId: string, message: OutboundMessage): Promise<void>;
   friendInvite(): Promise<{ token: string; expiresAt: string }>;
-  acceptFriend(token: string): Promise<Directory>;
+  friendInviteStatus(token: string, signal?: AbortSignal): Promise<FriendInviteStatus>;
+  acceptFriend(token: string): Promise<FriendInviteStatus>;
 }

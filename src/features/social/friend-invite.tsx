@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { SocialClient } from '../../contracts/messaging';
 import { socialChangedEvent } from '../../client/social';
 import { Sheet } from '../../ui/elements';
@@ -48,22 +48,46 @@ export function clearFriendInviteLink() {
   window.dispatchEvent(new Event('hashchange'));
 }
 
-export function AcceptFriendInvite({ client, token, joined }: {
-  client: SocialClient; token: string; joined: () => void;
+export function AcceptFriendInvite({ client, token, joined, alreadyAdded }: {
+  client: SocialClient; token: string; joined: () => void; alreadyAdded: () => void;
 }) {
+  const [check, setCheck] = useState<'ready' | { error: string } | null>(null);
+  const [attempt, retry] = useState(0);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void client.friendInviteStatus(token, signal).then(result => {
+      if (signal.aborted || snapshot() !== token) return;
+      if (result.alreadyAdded) {
+        clearFriendInviteLink();
+        alreadyAdded();
+      } else setCheck('ready');
+    }, error => {
+      if (!signal.aborted) setCheck({ error: error instanceof Error ? error.message : 'Couldn’t check this invite.' });
+    });
+    return () => controller.abort();
+  }, [client, token, alreadyAdded, attempt]);
+
   return <Sheet title="Confirm friend invite" close={clearFriendInviteLink} busy={busy}>
-    <Form label="Add friend" submit={async () => {
+    {check === 'ready' ? <Form label="Add friend" submit={async () => {
       setBusy(true);
       try {
-        await client.acceptFriend(token);
-        window.dispatchEvent(new Event(socialChangedEvent));
+        const result = await client.acceptFriend(token);
+        if (!result.alreadyAdded) window.dispatchEvent(new Event(socialChangedEvent));
+        if (snapshot() !== token) return;
         clearFriendInviteLink();
-        joined();
+        if (result.alreadyAdded) alreadyAdded();
+        else joined();
       } finally { setBusy(false); }
     }}>
       <p>Add this person as your friend? You’ll be able to see their public profile and chat with them.</p>
       <p className="hint">Only continue if you recognize who sent you this link. Each friend invite works once and expires after 7 days.</p>
-    </Form>
+    </Form> : <div className="form-body">
+      {check ? <>
+        <p className="error" role="alert">{check.error}</p>
+        <button className="secondary" onClick={() => { setCheck(null); retry(n => n + 1); }}>Check again</button>
+      </> : <p role="status">Checking friend invite…</p>}
+    </div>}
   </Sheet>;
 }

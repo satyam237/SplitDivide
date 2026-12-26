@@ -26,9 +26,17 @@ async function exerciseGroupPeople(owner: Page, guest: Page, outsider: Page, gro
   // Rahul is an invite-link member. Only he and Outsider are direct friends.
   await guest.goto('/?view=social&tab=friends');
   await guest.getByRole('button', { name: 'Create friend invite link' }).click();
-  await outsider.goto(await guest.getByLabel('Friend invite link').inputValue());
+  const friendInvite = await guest.getByLabel('Friend invite link').inputValue();
+  await outsider.goto(friendInvite);
   await outsider.getByRole('button', { name: 'Add friend' }).click();
   await expect(outsider.locator('.friend-row')).toContainText('Rahul');
+
+  await outsider.goto(friendInvite);
+  await expect(outsider.getByRole('status').filter({ hasText: 'Friend already added.' })).toBeVisible();
+  await expect(outsider.getByRole('dialog', { name: 'Confirm friend invite' })).toHaveCount(0);
+  await expect(outsider).not.toHaveURL(/#friend=/);
+  await outsider.goto('/?view=social&tab=friends');
+  await expect(outsider.locator('.friend-row')).toHaveCount(1);
 
   // Combine a friend with a public directory selection on a phone-sized screen.
   await outsider.setViewportSize({ width: 390, height: 844 });

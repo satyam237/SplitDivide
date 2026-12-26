@@ -72,9 +72,11 @@ async function directory(tx: Connection, accountId: string, self: Profile): Prom
 async function createFriendInvite(tx: Connection, accountId: string) {
   const token = randomBytes(32).toString('base64url');
   const hash = createHash('sha256').update(token).digest('hex');
-  // One fresh link per account keeps leaked old referral links from accumulating.
-  await tx.query('DELETE FROM splitdvide_private.friend_invites WHERE inviter_id = $1 OR expires_at <= clock_timestamp()',
-    [accountId]);
+  // Replace unused links, but keep redeemed links recognizable until expiration.
+  await tx.query(`
+    DELETE FROM splitdvide_private.friend_invites
+    WHERE (inviter_id = $1 AND redeemed_by IS NULL) OR expires_at <= clock_timestamp()
+  `, [accountId]);
   const [row] = await tx.query<{ expiresAt: Date }>(`
     INSERT INTO splitdvide_private.friend_invites (token_hash, inviter_id, expires_at)
     VALUES ($1, $2, clock_timestamp() + interval '7 days')
@@ -83,25 +85,40 @@ async function createFriendInvite(tx: Connection, accountId: string) {
   return { token, expiresAt: row.expiresAt.toISOString() };
 }
 
-async function acceptFriend(tx: Connection, accountId: string, self: Profile, token: string) {
+async function resolveFriendInvite(tx: Connection, accountId: string, token: string, accept: boolean) {
   const hash = createHash('sha256').update(token).digest('hex');
-  const [invite] = await tx.query<{ inviterId: string }>(`
-    SELECT inviter_id AS "inviterId" FROM splitdvide_private.friend_invites
-    WHERE token_hash = $1 AND expires_at > clock_timestamp() FOR UPDATE
+  const [invite] = await tx.query<{ inviterId: string; redeemedBy: string | null }>(`
+    SELECT inviter_id AS "inviterId", redeemed_by AS "redeemedBy"
+    FROM splitdvide_private.friend_invites
+    WHERE token_hash = $1 AND expires_at > clock_timestamp()
+    ${accept ? 'FOR UPDATE' : ''}
   `, [hash]);
-  if (!invite || invite.inviterId === accountId) throw new LedgerError('forbidden');
-  await befriend(tx, accountId, invite.inviterId);
-  await tx.query('DELETE FROM splitdvide_private.friend_invites WHERE token_hash = $1', [hash]);
-  return directory(tx, accountId, self);
+  if (!invite || invite.inviterId === accountId ||
+      (invite.redeemedBy !== null && invite.redeemedBy !== accountId)) throw new LedgerError('forbidden');
+
+  const [accountA, accountB] = [accountId, invite.inviterId].sort();
+  const [existing] = await tx.query(`
+    SELECT 1 FROM splitdvide_private.friendships WHERE account_a = $1 AND account_b = $2
+  `, [accountA, accountB]);
+  if (existing) return { alreadyAdded: true };
+  if (invite.redeemedBy !== null) throw new LedgerError('forbidden');
+
+  if (accept) {
+    // A friend request or another invite may create the friendship concurrently.
+    if (!await befriend(tx, accountId, invite.inviterId)) return { alreadyAdded: true };
+    await tx.query('UPDATE splitdvide_private.friend_invites SET redeemed_by = $2 WHERE token_hash = $1', [hash, accountId]);
+  }
+  return { alreadyAdded: false };
 }
 
 async function befriend(tx: Connection, first: string, second: string) {
   const [accountA, accountB] = [first, second].sort();
-  await tx.query(`
+  const [added] = await tx.query(`
     INSERT INTO splitdvide_private.friendships (account_a, account_b) VALUES ($1, $2)
-    ON CONFLICT DO NOTHING
+    ON CONFLICT DO NOTHING RETURNING 1
   `, [accountA, accountB]);
   await clearRequests(tx, first, second);
+  return !!added;
 }
 
 async function clearRequests(tx: Connection, first: string, second: string) {
@@ -277,9 +294,12 @@ export function createSocialStore(db: Database) {
           case 'friendInvite':
             await rateLimit(tx, 'friend-invite:' + account.id, 10, 86400);
             return createFriendInvite(tx, account.id);
+          case 'friendInviteStatus':
+            await rateLimit(tx, 'friend-invite-status:' + account.id, 60, 3600);
+            return resolveFriendInvite(tx, account.id, input.token, false);
           case 'acceptFriend':
             await rateLimit(tx, 'friend-accept:' + account.id, 30, 3600);
-            return acceptFriend(tx, account.id, self, input.token);
+            return resolveFriendInvite(tx, account.id, input.token, true);
         }
       });
     } catch (error) {
