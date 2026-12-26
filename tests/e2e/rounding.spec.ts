@@ -42,7 +42,7 @@ test('group rounding is a default, not a retroactive change or a mandatory split
   await expect(button('No rounding')).toHaveAttribute('aria-pressed', 'true');
   await button('Close').click();
 
-  await page.getByRole('button', { name: /Museum entry/ }).click();
+  await page.getByRole('button', { name: /^Museum entry/ }).click();
   await expect(dialog).toContainText('Rounded down');
   await expect(dialog.getByLabel('Shares').getByRole('listitem')).toHaveText(['You ₹34', 'Rahul ₹33', 'Priya ₹33']);
   await button('Edit expense').click();
@@ -51,7 +51,7 @@ test('group rounding is a default, not a retroactive change or a mandatory split
   await expect(amounts).toHaveText(['₹32', '₹34', '₹34']);
   await button('Save changes').click();
   await expect(dialog).toBeHidden();
-  await page.getByRole('button', { name: /Museum entry/ }).click();
+  await page.getByRole('button', { name: /^Museum entry/ }).click();
   await expect(dialog.getByLabel('Change history')).toContainText('rounding up');
   await expect(dialog.getByLabel('Shares').getByRole('listitem')).toHaveText(['You ₹32', 'Rahul ₹34', 'Priya ₹34']);
 });
