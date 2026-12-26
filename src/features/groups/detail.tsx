@@ -47,7 +47,7 @@ export function GroupDetail({ tab, addExpense, pay, recordEarlier, changeRoute, 
       <Activity detail groups={[group]} inspect={inspect}/>
     </>}
     {tab === 'balances' && <div className="columns">
-      <MemberBalances key={group.id} group={group}/>
+      <MemberBalances key={group.id} group={group} inspect={inspect}/>
       <Settlement group={group} pay={pay} recordEarlier={recordEarlier} changeRoute={changeRoute}/>
     </div>}
     {tab === 'members' && <GroupMembers {...members}/>}
