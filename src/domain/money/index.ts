@@ -1,4 +1,4 @@
-import type { Entry, Group, Member, Payment, SettlementMode, Share } from '../../contracts/ledger';
+import type { Entry, Expense, Group, Guest, Member, Payment, RoundingMode, SettlementMode, Share } from '../../contracts/ledger';
 import { amount } from '../../contracts/ledger';
 
 const formatters = new Map<string, Intl.NumberFormat>();
@@ -80,6 +80,40 @@ export function allocateRemainder(total: number, shares: Share[], payerId: strin
   return shares.some(s => s.memberId === payerId)
     ? shares.map(s => s.memberId === payerId ? { ...s, amount: s.amount + remainder } : s)
     : [...shares, { memberId: payerId, amount: remainder }];
+}
+
+export const roundingOverflow = 'Rounding up would exceed the bill. Choose Round down or No rounding.';
+
+/** Round other participants to whole currency units. The primary payer keeps the
+ * remainder, so the recorded bill and the amount actually paid never change. */
+export function roundSplit({ amount: total, payerId, method, shares, guests, rounding }: {
+  amount: number; payerId: string; method: Expense['method']; shares: Share[]; guests: Guest[];
+  rounding: Exclude<RoundingMode, 'none'>;
+}) {
+  // Round the exact ratio once: a share of 30.003 must round up to 31 even
+  // when the minor-unit allocation happened to give that person exactly 30.
+  function units(value: number, weight = 1, sum = 1) {
+    const numerator = BigInt(value) * BigInt(weight);
+    const divisor = BigInt(sum) * 100n;
+    const bias = rounding === 'up' ? divisor - 1n : 0n;
+    return Number((numerator + bias) / divisor) * 100;
+  }
+  const count = shares.length + guests.length;
+  const weighted = (method === 'percent' || method === 'share') && shares.every(part => part.weight !== undefined);
+  const weights = weighted ? shares.reduce((sum, part) => sum + (part.weight ?? 0), 0) : 0;
+  const base = total - guests.reduce((sum, guest) => sum + guest.amount, 0);
+  const rounded = (value: number, weight?: number) => {
+    if (method === 'equal') return units(total, 1, count);
+    if (weights && weight !== undefined) return units(base, weight, weights);
+    return units(value);
+  };
+  const people = guests.map(guest => ({ ...guest, amount: rounded(guest.amount) }));
+  const available = total - people.reduce((sum, guest) => sum + guest.amount, 0);
+  const members = shares.map(part => ({
+    memberId: part.memberId, amount: part.memberId === payerId ? 0 : rounded(part.amount, part.weight),
+  }));
+  if (members.reduce((sum, part) => sum + part.amount, 0) > available) return null;
+  return { shares: allocateRemainder(available, members, payerId), guests: people };
 }
 
 export function change(entry: Entry, id: string) {

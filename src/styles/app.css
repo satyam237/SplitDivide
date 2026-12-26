@@ -246,6 +246,7 @@ input[type=checkbox] { width: 19px; height: 19px; accent-color: var(--pine); fle
 .field-pair { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); }
 input[type=date] { max-width: 100%; }
 .themes, .segments { margin: 9px 0; }
+.segments.rounding { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .themes { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .themes button, .segments button { border-radius: 12px; min-height: 44px; border: 1px solid var(--line); font-weight: 600; font-size: .86rem; }
 .themes button { display: grid; justify-items: center; padding: 9px 0; gap: 6px; text-transform: capitalize; }

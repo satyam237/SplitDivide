@@ -73,6 +73,36 @@ async function groupFor(account: Account) {
 }
 
 describe('shared Postgres ledger', () => {
+  it('syncs owner-only rounding defaults separately from financial entries and allows overrides', async () => {
+    const created = await startGoa();
+    const invite = await store.issue(owner, target(created, 1));
+    await store.claim(guest, invite.token);
+    const before = await groupFor(owner);
+    const enable = request({ type: 'setExpenseRounding', groupId: before.id, revision: before.revision, mode: 'up' });
+    await db.exec('SET ROLE splitdvide_runtime');
+    try {
+      await expect(store.write(guest, enable)).rejects.toMatchObject({ code: 'forbidden' });
+      const enabled = await store.write(owner, enable);
+      expect(await store.write(owner, enable)).toEqual(enabled);
+      const synced = await groupFor(guest);
+      expect(synced.expenseRounding?.mode).toBe('up');
+      expect(synced.entries).toEqual([]);
+      const rounded = (await store.write(guest, bill(synced, 10_000, before.viewerId))).groups[0];
+      expect(positions(rounded).map(person => person.net)).toEqual([6800, -3400, -3400]);
+      const next = bill(rounded, 10_000, before.viewerId).command;
+      if (next.type !== 'addExpense') throw new Error('Expected expense');
+      const overridden = (await store.write(guest, request({ ...next, rounding: 'none' }))).groups[0];
+      expect(overridden.entries[0]).toMatchObject({ rounding: 'none', shares: [
+        { amount: 3334 }, { amount: 3333 }, { amount: 3333 },
+      ] });
+      await store.write(owner, request({ type: 'setExpenseRounding', groupId: before.id,
+        revision: overridden.revision, mode: 'none' }));
+      const after = await groupFor(guest);
+      expect(after.expenseRounding?.mode).toBe('none');
+      expect(after.entries).toEqual(overridden.entries);
+    } finally { await db.exec('RESET ROLE'); }
+  });
+
   it('persists one owner-only route per change and validates live pass-through payments under the runtime role', async () => {
     const created = await startGoa();
     const groupId = created.id;
