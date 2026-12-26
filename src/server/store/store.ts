@@ -50,6 +50,11 @@ async function readLedger(db: Connection, actorId: string, profile: string, grou
              SELECT jsonb_agg(jsonb_build_object(
                'id', g.id, 'name', g.name, 'theme', g.theme, 'currency', 'INR',
                'revision', g.revision, 'sample', false, 'viewerId', viewer.id,
+               'invitableIds', ARRAY(
+                 SELECT m.id FROM splitdvide_private.members m
+                 WHERE m.group_id = g.id AND viewer.role = 'owner' AND m.account_id IS NULL
+                 ORDER BY m.position
+               ),
                'members', (
                  SELECT jsonb_agg(jsonb_build_object('id', m.id, 'name', m.name) ORDER BY m.position)
                  FROM splitdvide_private.members m WHERE m.group_id = g.id
@@ -98,6 +103,12 @@ async function advanceRevision(tx: Connection, actorId: string, groupId: string,
     RETURNING g.id
   `, [actorId, groupId, expected]);
   if (!updated) throw new LedgerError('conflict');
+  // Postgres delivers the invalidation only on commit. No ledger data on the channel.
+  await tx.query("SELECT pg_notify('splitdvide_changes', $1)", [groupSignal(groupId)]);
+}
+
+export function groupSignal(groupId: string) {
+  return createHash('sha256').update('group:' + groupId).digest('hex');
 }
 
 function tokenHash(token: string) {
@@ -118,7 +129,8 @@ export function createSharedStore(db: Database): SharedStore {
       const { operationId, command } = parsed.data;
       if (('name' in command && !isDatabaseText(command.name)) ||
           (command.type === 'createGroup' && !command.names.every(isDatabaseText)) ||
-          (command.type === 'addExpense' && !isDatabaseText(command.description))) throw new LedgerError('invalid');
+          ('description' in command && (!isDatabaseText(command.description) ||
+            command.shares.some(s => s.guestName !== undefined && !isDatabaseText(s.guestName))))) throw new LedgerError('invalid');
       const payload = JSON.stringify(command);
 
       return db.transaction(async tx => {
@@ -144,6 +156,13 @@ export function createSharedStore(db: Database): SharedStore {
           const revision = await lockGroup(tx, actorId, command.groupId, command.type === 'addMember');
           if (revision !== command.revision) throw new LedgerError('conflict');
           before = await readLedger(tx, actorId, profile, command.groupId);
+          if (command.type === 'editExpense') {
+            const group = before.groups[0];
+            const expense = group.entries.find(e => e.id === command.expenseId);
+            if (expense?.kind !== 'expense') throw new LedgerError('invalid');
+            if (expense.creatorId !== group.viewerId) throw new LedgerError('forbidden');
+            if (expense.version !== command.version) throw new LedgerError('conflict');
+          }
         }
         let changed: Ledger;
         try {
@@ -182,6 +201,14 @@ export function createSharedStore(db: Database): SharedStore {
               INSERT INTO splitdvide_private.members (group_id, id, name, position, role)
               VALUES ($1, $2, $3, $4, 'member')
             `, [group.id, member.id, member.name, group.members.length - 1]);
+          } else if (command.type === 'editExpense') {
+            const revised = group.entries.find(e => e.id === command.expenseId);
+            const [saved] = await tx.query(`
+              UPDATE splitdvide_private.entries SET entry = $4::jsonb
+              WHERE group_id = $1 AND id = $2 AND creator_id = $3
+              RETURNING id
+            `, [group.id, command.expenseId, group.viewerId, JSON.stringify(revised)]);
+            if (!saved) throw new LedgerError('conflict');
           } else {
             await tx.query(`
               INSERT INTO splitdvide_private.entries (group_id, revision, entry) VALUES ($1, $2, $3::jsonb)

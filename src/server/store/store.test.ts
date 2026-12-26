@@ -4,8 +4,9 @@ import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Command, Group, WriteRequest } from '../../contracts/ledger';
 import type { Account, SharedStore } from '../../contracts/shared';
+import { expenseUpdates } from '../../domain/expense-edits';
 import { positions, spending } from '../../domain/money';
-import { createSharedStore, type Connection } from './store';
+import { createSharedStore, groupSignal, type Connection } from './store';
 
 const owner = { id: 'satyam-account', displayName: 'Satyam' };
 const guest = { id: 'rahul-account', displayName: 'Rahul' };
@@ -125,6 +126,94 @@ describe('shared Postgres ledger', () => {
     expect(later.groups[0].entries).toHaveLength(5);
     expect(await store.write(guest, repay)).toEqual(lost);
     expect((await groupFor(guest)).entries).toEqual(later.groups[0].entries);
+  });
+
+  it('shares a single on-behalf payment with the sender, recipient and covered member', async () => {
+    const created = await startGoa();
+    const priya = { id: 'priya-account', displayName: 'Priya' };
+    await store.claim(guest, (await store.issue(owner, target(created, 1))).token);
+    await store.claim(priya, (await store.issue(owner, target(created, 2))).token);
+    const group = await groupFor(guest);
+    const [sender, rahul, covered] = group.members;
+    const { groups: [lunch] } = await store.write(guest, request({
+      type: 'addExpense', groupId: group.id, revision: group.revision, date: '2026-07-15',
+      description: 'Lunch', category: 'Food', amount: 40_000, payerId: rahul.id, method: 'equal',
+      shares: [...group.members.map(m => ({ memberId: m.id, amount: 0 })),
+        { memberId: 'guest-01', guestName: '', amount: 0 }],
+    }));
+    const anonymous = positions(lunch)[3];
+    const transfer = request({
+      type: 'recordPayment', groupId: group.id, revision: lunch.revision,
+      from: sender.id, to: rahul.id, amount: 15_000,
+      allocations: [{ memberId: covered.id, amount: 10_000 }, { memberId: anonymous.id, amount: 5000 }],
+    });
+    await expect(store.write(outsider, transfer)).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(store.write(priya, transfer)).rejects.toMatchObject({ code: 'invalid' });
+    const result = await store.write(owner, transfer);
+    expect(await store.write(owner, transfer)).toEqual(result);
+    await expect(store.write(guest, transfer)).rejects.toMatchObject({ code: 'conflict' });
+    for (const viewer of [owner, guest, priya]) {
+      const snapshot = await groupFor(viewer);
+      expect(snapshot.members).toHaveLength(3);
+      expect(snapshot.entries).toHaveLength(2);
+      expect(snapshot.entries[0]).toMatchObject({ kind: 'payment', creatorId: sender.id, amount: 15_000 });
+      expect(positions(snapshot).map(m => m.net)).toEqual([-10_000, 15_000, 0, -5000]);
+    }
+    await expect(store.issue(owner, { groupId: group.id, memberId: anonymous.id })).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('edits one settled split in place and notifies the sender and receiver once, even with an unchanged total', async () => {
+    const priya = { id: 'priya-account', displayName: 'Priya' };
+    let group = await startGoa();
+    const [me, receiver, sender] = group.members;
+    await store.claim(guest, (await store.issue(owner, target(group, 1))).token);
+    group = (await store.claim(priya, (await store.issue(owner, target(group, 2))).token)).groups[0];
+    group = (await store.write(owner, bill(group, 30_000, receiver.id))).groups[0];
+    const original = group.entries[0];
+    if (original.kind !== 'expense') throw new Error('Expected hotel bill');
+    group = (await store.write(priya, request({
+      type: 'recordPayment', groupId: group.id, revision: group.revision,
+      from: sender.id, to: receiver.id, amount: 10_000,
+    }))).groups[0];
+
+    const correction = {
+      type: 'editExpense' as const, expenseId: original.id, version: original.version,
+      groupId: group.id, revision: group.revision, date: original.date,
+      category: original.category, description: original.description, payerId: receiver.id,
+      amount: 30_000, method: 'exact' as const, shares: [
+        { memberId: me.id, amount: 10_000 }, { memberId: receiver.id, amount: 6_000 }, { memberId: sender.id, amount: 14_000 },
+      ],
+    };
+    const events: string[] = [];
+    const stop = await db.listen('splitdvide_changes', value => events.push(value));
+    try {
+      await expect(store.write(guest, request(correction))).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(store.write(outsider, request(correction))).rejects.toMatchObject({ code: 'forbidden' });
+      await expect(store.write(owner, request({ ...correction, version: 9 }))).rejects.toMatchObject({ code: 'conflict' });
+      await expect(store.write(owner, request({ ...correction, amount: 29_999 }))).rejects.toMatchObject({ code: 'invalid' });
+      const edit = request(correction);
+      const saved = await store.write(owner, edit);
+      expect(await store.write(owner, edit)).toEqual(saved);
+      await expect(store.write(owner, request(correction))).rejects.toMatchObject({ code: 'conflict' });
+      expect(events).toEqual([groupSignal(group.id)]);
+      const updated = saved.groups[0];
+      expect(updated.revision).toBe(group.revision + 1);
+      expect(updated.entries).toHaveLength(2);
+      expect(updated.entries[0]).toEqual(group.entries[0]);
+      expect(updated.entries[1]).toMatchObject({ id: original.id, createdAt: original.createdAt, creatorId: me.id,
+        version: 2, shares: correction.shares });
+      expect(spending(updated)).toBe(30_000);
+      expect(positions(updated).map(m => m.net)).toEqual([-10_000, 14_000, -4_000]);
+      const received = expenseUpdates((await store.read(guest)).groups);
+      const sent = expenseUpdates((await store.read(priya)).groups);
+      expect(received).toHaveLength(1);
+      expect(sent).toHaveLength(1);
+      expect(received[0].impact).toEqual({ memberId: receiver.id, before: 10_000, after: 14_000 });
+      expect(sent[0].impact).toEqual({ memberId: sender.id, before: 0, after: -4_000 });
+      expect(expenseUpdates((await store.read(outsider)).groups)).toHaveLength(0);
+    } finally {
+      await stop();
+    }
   });
 
   it('revokes, rotates and expires invites and rejects second slots for the same account', async () => {

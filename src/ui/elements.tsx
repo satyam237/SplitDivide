@@ -1,8 +1,7 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { ArrowLeftRight, BedDouble, CarFront, Lightbulb, Receipt, ShoppingBasket, Utensils, X } from 'lucide-react';
-import type { ReactNode } from 'react';
-import type { Entry, Group, Member } from '../contracts/ledger';
-import { money } from '../domain/money';
+import dynamic from 'next/dynamic';
+import { ArrowLeftRight, BedDouble, CarFront, Lightbulb, Receipt, ShoppingBasket, Utensils } from 'lucide-react';
+import type { Entry, Group, Member, Payment } from '../contracts/ledger';
+import { expenseGuests, money } from '../domain/money';
 
 export function Logo() {
   return <span className="brand"><svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true">
@@ -60,24 +59,22 @@ export function Balance({ net }: { net: number }) {
   </span>;
 }
 export function who(group: Group, id: string) {
-  return id === group.viewerId ? 'You' : group.members.find(m => m.id === id)?.name ?? 'Unknown';
+  if (id === group.viewerId) return 'You';
+  return group.members.find(m => m.id === id)?.name ?? expenseGuests(group).find(m => m.id === id)?.name ?? 'Unknown';
 }
 
-export function Sheet({ title, children, close, busy }: { title: string; children: ReactNode; close: () => void; busy: boolean }) {
-  return <Dialog.Root open onOpenChange={open => { if (!open && !busy) close(); }}>
-    <Dialog.Portal>
-      <Dialog.Overlay className="overlay"/>
-      <Dialog.Content className="sheet" aria-describedby={undefined} onOpenAutoFocus={event => {
-        const input = (event.target as HTMLElement).querySelector('input');
-        if (input) {
-          event.preventDefault();
-          input.focus({ preventScroll: true });
-        }
-      }}>
-        <div className="sheet-heading"><Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close className="icon-button" disabled={busy} aria-label="Close"><X size={22}/></Dialog.Close></div>
-        {children}
-      </Dialog.Content>
-    </Dialog.Portal>
-  </Dialog.Root>;
+export function coverage(group: Group, payment: Payment) {
+  const others = payment.allocations?.filter(part => part.memberId !== payment.from);
+  if (!others?.length) return '';
+  return 'On behalf of ' + others.map(part => `${who(group, part.memberId)} (${money(part.amount)})`).join(', ');
+}
+
+// Keep the dialog and focus-management code off the initial dashboard path.
+const loadSheet = () => import('./sheet');
+export const Sheet = dynamic(loadSheet, {
+  loading: () => <div role="status" className="overlay sheet-loading">Opening…</div>,
+});
+
+export function warmSheet() {
+  void loadSheet().catch(() => { /* Speculative load; retry on open. */ });
 }

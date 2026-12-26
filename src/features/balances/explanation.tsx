@@ -3,7 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import type { Entry, Group, Member } from '../../contracts/ledger';
 import { dateLabel } from '../../domain/dates';
 import { change, money, positions } from '../../domain/money';
-import { Avatar, Sheet, who } from '../../ui/elements';
+import { Avatar, coverage, Sheet, who } from '../../ui/elements';
 import styles from './explanation.module.css';
 
 function signedMoney(amount: number) {
@@ -33,7 +33,7 @@ export function MemberBalances({ group }: { group: Group }) {
     <p className={`hint ${styles.hint}`}>Select a member to see how their balance was calculated.</p>
     <div className="panel">{balances.map(member => <button type="button" key={member.id} className="row"
       aria-haspopup="dialog" onClick={event => { trigger.current = event.currentTarget; select(member.id); }}>
-      <Avatar name={member.name}/><strong className="row-content">{who(group, member.id)}</strong>
+      <Avatar name={member.name}/><strong className="row-content">{member.id === group.viewerId ? 'You' : member.name}</strong>
       <span className={`balance ${tone(member.net) ?? ''}`}>
         <small>{member.net > 0 ? 'Gets back' : member.net < 0 ? 'Owes' : 'Settled up'}</small>
         {member.net !== 0 && <strong>{money(Math.abs(member.net))}</strong>}
@@ -48,16 +48,21 @@ export function MemberBalances({ group }: { group: Group }) {
 }
 
 function Explanation({ group, member: { id, net } }: { group: Group; member: Member & { net: number } }) {
-  let paid = 0, share = 0, sent = 0, received = 0;
+  let paid = 0, share = 0, sent = 0, received = 0, coveredForOthers = 0, coveredByOthers = 0;
   const lines: { entry: Entry; title: string; detail: string; impact: number }[] = [];
   for (const entry of group.entries) {
     if (entry.kind === 'payment') {
       const outgoing = entry.from === id;
-      if (!outgoing && entry.to !== id) continue;
-      if (outgoing) sent += entry.amount;
-      else received += entry.amount;
-      lines.push({ entry, title: outgoing ? 'Payment sent' : 'Payment received',
-        detail: `${who(group, entry.from)} → ${who(group, entry.to)}`, impact: change(entry, id) });
+      const impact = change(entry, id);
+      if (!outgoing && !impact) continue;
+      if (outgoing) {
+        sent += entry.amount;
+        coveredForOthers += entry.amount - impact;
+      } else if (entry.to === id) received += entry.amount;
+      else coveredByOthers += impact;
+      const route = `${who(group, entry.from)} → ${who(group, entry.to)}`;
+      lines.push({ entry, title: outgoing ? 'Payment sent' : entry.to === id ? 'Payment received' : 'Paid on behalf',
+        detail: entry.allocations ? `${route} · ${money(entry.amount)} · ${coverage(group, entry)}` : route, impact });
     } else {
       const isPayer = entry.payerId === id;
       const allocation = entry.shares.find(s => s.memberId === id);
@@ -73,6 +78,8 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
   const totals = [
     { label: 'Paid', value: paid }, { label: 'Share', value: share },
     { label: 'Sent', value: sent }, { label: 'Received', value: received },
+    ...(coveredForOthers ? [{ label: 'Sent for others', value: coveredForOthers }] : []),
+    ...(coveredByOthers ? [{ label: 'Covered by others', value: coveredByOthers }] : []),
   ];
 
   return <div className={`sheet-body ${styles.content}`} role="region" aria-label="Balance breakdown" tabIndex={0}>
@@ -80,7 +87,7 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
       {totals.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{money(value)}</dd></div>)}
       <div className={styles.net}><dt>Net</dt><dd className={tone(net)}>{signedMoney(net)}</dd></div>
     </dl>
-    <p className="hint">Net is paid minus share, plus payments sent, minus payments received. A positive net means the member gets money back; a negative net means they owe.</p>
+    <p className="hint">Net is paid minus share, plus payments toward this person’s balance, minus payments received. Amounts sent for others only reduce their balances.</p>
     <div>
       <h3>Balance activity</h3>
       {lines.length ? <ul role="list" className={styles.history}>{lines.map(({ entry, title, detail, impact }) =>

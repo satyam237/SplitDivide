@@ -28,16 +28,63 @@ export function checkShares(total: number, shares: Share[], members: Member[]) {
   if (shares.reduce((sum, s) => sum + s.amount, 0) !== total) throw new Error('Shares must add up to the bill.');
 }
 
+export function expenseGuests(group: Group): Member[] {
+  const guests: Member[] = [];
+  // Oldest first so adding another expense never renumbers existing guests.
+  for (let i = group.entries.length - 1; i >= 0; i--) {
+    const entry = group.entries[i];
+    if (entry.kind !== 'expense') continue;
+    for (const { memberId, guestName } of entry.shares) {
+      if (guestName === undefined) continue;
+      const label = `Guest ${guests.length + 1}`;
+      const name = guestName ? `${guestName} (${label})` : label;
+      guests.push({ id: memberId, name: `${name} · ${entry.description}` });
+    }
+  }
+  return guests;
+}
+
+export function paymentParts(payment: Payment) {
+  return payment.allocations ?? [{ memberId: payment.from, amount: payment.amount }];
+}
+
+// Post each amount once. Sending cash on behalf of someone doesn't create a loan.
+function post(entry: Entry, adjust: (id: string, delta: number) => void) {
+  if (entry.kind === 'payment') {
+    adjust(entry.to, -entry.amount);
+    for (const part of paymentParts(entry)) adjust(part.memberId, part.amount);
+  } else {
+    adjust(entry.payerId, entry.amount);
+    for (const share of entry.shares) adjust(share.memberId, -share.amount);
+  }
+}
+
 export function change(entry: Entry, id: string) {
-  if (entry.kind === 'payment') return entry.from === id ? entry.amount : entry.to === id ? -entry.amount : 0;
-  return (entry.payerId === id ? entry.amount : 0) - (entry.shares.find(s => s.memberId === id)?.amount ?? 0);
+  let net = 0;
+  post(entry, (person, delta) => { if (person === id) net += delta; });
+  return net;
 }
 
 export function positions(group: Group) {
-  return group.members.map(member => ({
-    ...member,
-    net: group.entries.reduce((sum, entry) => sum + change(entry, member.id), 0),
-  }));
+  const nets = new Map<string, number>();
+  const adjust = (id: string, delta: number) => nets.set(id, (nets.get(id) ?? 0) + delta);
+  for (const entry of group.entries) post(entry, adjust);
+  return [...group.members, ...expenseGuests(group)].map(member => ({ ...member, net: nets.get(member.id) ?? 0 }));
+}
+
+export function checkPayment(group: Group, payment: Payment) {
+  const { from, to } = payment;
+  const balances = new Map(positions(group).map(m => [m.id, m.net]));
+  const parts = paymentParts(payment);
+  if (from === to || ![from, to].includes(group.viewerId) || !balances.has(from) ||
+      !amount.safeParse(payment.amount).success || payment.amount > (balances.get(to) ?? 0) ||
+      parts.some(p => !amount.safeParse(p.amount).success || p.amount > -(balances.get(p.memberId) ?? 0))) {
+    throw new Error('Check the payment direction and outstanding balances.');
+  }
+  if (new Set(parts.map(p => p.memberId)).size !== parts.length ||
+      parts.reduce((sum, p) => sum + p.amount, 0) !== payment.amount) {
+    throw new Error('Use one amount per person. The amounts must add up to the payment.');
+  }
 }
 
 export function suggestions(group: Group): Payment[] {

@@ -1,8 +1,9 @@
 import type { Command, Entry, Group, Ledger } from '../contracts/ledger';
-import { checkShares, positions, splitEqual } from './money';
+import { checkPayment, checkShares, splitEqual } from './money';
 import { localDate } from './dates';
+import { reviseExpense } from './expense-edits';
 
-function addToGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string): Group {
+function updateGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string): Group {
   if (command.revision !== group.revision) throw new Error('This group changed. Review the new balances and try again.');
   const updated = { ...group, sample: false, revision: group.revision + 1 };
   if (command.type === 'addMember') {
@@ -11,20 +12,34 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
   }
   const base = { id, creatorId: group.viewerId, createdAt: new Date().toISOString(), version: 1 };
   let entry: Entry;
-  if (command.type === 'addExpense') {
+  if (command.type === 'addExpense' || command.type === 'editExpense') {
     const { description, amount, category, payerId, method, date } = command;
     if (!group.members.some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
-    const shares = method === 'equal' ? splitEqual(amount, command.shares.map(s => s.memberId)) : command.shares;
-    checkShares(amount, shares, group.members);
-    entry = { ...base, kind: 'expense', description, amount, category, payerId, shares, method, date };
+    const guests = new Map<string, string>();
+    for (const { memberId, guestName } of command.shares) {
+      if (guestName === undefined) continue;
+      if (!/^guest-\d{1,2}$/.test(memberId)) throw new Error('Add a new guest for this expense.');
+      guests.set(memberId, guestName);
+    }
+    const split = method === 'equal' ? splitEqual(amount, command.shares.map(s => s.memberId)) : command.shares;
+    checkShares(amount, split, [...group.members, ...Array.from(guests, ([id, name]) => ({ id, name }))]);
+    // Keep the guest's identity across edits, but not on repeated bills.
+    const expenseId = command.type === 'editExpense' ? command.expenseId : id;
+    const shares = split.map(s => guests.has(s.memberId)
+      ? { ...s, memberId: `${s.memberId}-${expenseId}`, guestName: guests.get(s.memberId) } : s);
+    const fields = { description, amount, category, payerId, shares, method, date };
+    if (command.type === 'editExpense') {
+      const original = group.entries.find(e => e.id === command.expenseId);
+      if (original?.kind !== 'expense') throw new Error('Expense not found.');
+      if (original.version !== command.version) throw new Error('This expense changed. Reopen it to review the latest split.');
+      const revised = reviseExpense(group, original, fields, base.createdAt);
+      return { ...updated, entries: group.entries.map(e => e === original ? revised : e) };
+    }
+    entry = { ...base, kind: 'expense', ...fields };
   } else {
-    const { from, to, amount } = command;
-    const balances = positions(group);
-    const sender = balances.find(m => m.id === from);
-    const receiver = balances.find(m => m.id === to);
-    if (from === to || ![from, to].includes(group.viewerId) || !sender || !receiver ||
-        amount > Math.min(-sender.net, receiver.net)) throw new Error('Check the payment direction and outstanding balances.');
-    entry = { ...base, kind: 'payment', from, to, amount, date: localDate() };
+    checkPayment(group, command);
+    const { from, to, amount, allocations } = command;
+    entry = { ...base, kind: 'payment', from, to, amount, allocations, date: localDate() };
   }
   return { ...updated, entries: [entry, ...group.entries] };
 }
@@ -49,6 +64,6 @@ export function apply(ledger: Ledger, command: Command, operationId: string): Le
       return { profile, groups: groups.filter(g => !g.sample) };
     default:
       if (!groups.some(g => g.id === command.groupId)) throw new Error('Group not found.');
-      return { profile, groups: groups.map(g => g.id === command.groupId ? addToGroup(g, command, operationId) : g) };
+      return { profile, groups: groups.map(g => g.id === command.groupId ? updateGroup(g, command, operationId) : g) };
   }
 }

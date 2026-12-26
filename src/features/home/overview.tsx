@@ -28,7 +28,7 @@ export function Summary({ groups }: { groups: Group[] }) {
 }
 
 export function GroupList({ groups }: { groups: Group[] }) {
-  return <div className="panel">{groups.map(group => <Link className="row group-row" key={group.id} href={`/?group=${group.id}`}>
+  return <div className="panel group-list">{groups.map(group => <Link className="row group-row" prefetch={false} key={group.id} href={`/?group=${group.id}`}>
     <GroupArt theme={group.theme}/>
     <span className="row-content"><strong>{group.name}</strong><span className="group-meta">
       <Members members={group.members}/><small>{group.members.length} {group.members.length === 1 ? 'member' : 'members'}</small>
