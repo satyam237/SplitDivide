@@ -1,7 +1,20 @@
 import type { Group } from '../contracts/ledger';
 
+function hasAccess(group: Group, allMembers = false) {
+  return (allMembers || group.viewerId === group.ownerId || group.adminIds?.includes(group.viewerId) === true)
+    && group.members.some(m => m.id === group.viewerId && !m.removedAt);
+}
+
+export function isGroupAdmin(group: Group) {
+  return hasAccess(group);
+}
+
 export function canAddMembers(group: Group) {
-  return group.viewerId === group.ownerId || group.membersCanAdd === true;
+  return hasAccess(group, group.membersCanAdd);
+}
+
+export function canEditGroup(group: Group) {
+  return hasAccess(group, group.membersCanEdit);
 }
 
 // Account identity is never a display name. Give two people called "Sam"

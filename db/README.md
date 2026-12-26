@@ -1,6 +1,6 @@
 # Shared ledger setup
 
-Apply `supabase/migrations/20261226112041_group_people.sql` **before deploying the updated app**. Both ledger and social reads require it. Existing groups stay owner-only. Owners can allow additions under Members → Group permissions. Turning permission off cancels other members’ unused links and pending invitations.
+Apply `supabase/migrations/20261226112041_group_people.sql` followed by `supabase/migrations/20261226174813_group_settings.sql` **before deploying the updated app**. Existing addition permissions are preserved; editing defaults to creator-only. In Group settings → Group permissions the creator can appoint joined members as admins. Creators and admins control member additions and editing of names, descriptions and photos. Turning off additions cancels unused links and invitations from non-admin members. Only the creator or an admin can delete the group for everyone. Deletion removes live group data; prior operation snapshots remain subject to the replay retention policy below.
 
 Confirmed friends join directly. Directory search matches only names and usernames marked public. Other accounts receive a seven-day invitation on Home and Social; they cannot see the ledger or participate in splits until they join. Friend requests require a shared group and explicit acceptance. Typed names still create unlinked slots.
 

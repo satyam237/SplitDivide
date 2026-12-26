@@ -69,4 +69,21 @@ test('attaches receipts to one expense, previews them and keeps them after reloa
   await expect(revised.getByRole('region', { name: 'Change history' })).toContainText('receipts');
   await revised.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('button', { name: /^Dinner / })).toContainText('Receipt');
+
+  // Deletion clears both the current PDF and the JPEG/PNG in edit history.
+  await page.getByRole('button', { name: 'Group settings' }).click();
+  await page.getByRole('button', { name: 'Delete group' }).click();
+  await page.getByRole('dialog').getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Delete group' }).click();
+  await expect(page).toHaveURL(/view=groups/);
+  expect(await page.evaluate(() => new Promise<number>((resolve, reject) => {
+    const db = indexedDB.open('splitdvide-attachments');
+    db.onerror = () => reject(db.error);
+    db.onsuccess = () => {
+      const count = db.result.transaction('files').objectStore('files').count();
+      count.onsuccess = () => resolve(count.result);
+      count.onerror = () => reject(count.error);
+      db.result.close();
+    };
+  }))).toBe(0);
 });

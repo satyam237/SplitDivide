@@ -1,4 +1,5 @@
 import dynamic from 'next/dynamic';
+import Image from 'next/image';
 import { ArrowLeftRight, BedDouble, CarFront, Lightbulb, Receipt, ShoppingBasket, Utensils } from 'lucide-react';
 import type { Entry, Group, Member } from '../contracts/ledger';
 import { money, myBalance, positions } from '../domain/money';
@@ -10,7 +11,8 @@ export function Logo() {
   </svg>Splitdvide</span>;
 }
 
-export function GroupArt({ theme }: { theme: Group['theme'] }) {
+export function GroupArt({ theme, photo }: Pick<Group, 'theme' | 'photo'>) {
+  if (photo) return <Image className="art shrink-0" src={photo} alt="" width={160} height={160} unoptimized/>;
   return <svg className="art" aria-hidden="true" viewBox="0 0 64 64" fill="none">
     {theme === 'trip' ? <>
       <path fill="#bce9ed" d="M0 0h64v64H0z"/><circle cx="44" cy="20" r="10" fill="#ffb850"/>

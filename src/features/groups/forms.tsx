@@ -1,34 +1,59 @@
 import { useState } from 'react';
 import { currencies, themes, type Group, type Save } from '../../contracts/ledger';
 import type { Person, SocialClient } from '../../contracts/messaging';
-import { canAddMembers } from '../../domain/membership';
+import { canAddMembers, isGroupAdmin } from '../../domain/membership';
 import { PeoplePicker } from './people-picker';
 import { GroupArt } from '../../ui/elements';
 import { Form } from '../../ui/form';
 
 type PeopleProps = { save: Save; groups: Group[]; client?: SocialClient };
 
-function AccessOption({ value, change }: { value: boolean; change: (enabled: boolean) => void }) {
-  return <label className="visibility-item">
-    <span><strong>Let all members add people</strong>
-      <small>Members can add their friends and invite others. Only you can remove members or change this setting.</small>
-    </span>
-    <input type="checkbox" checked={value} onChange={e => change(e.target.checked)}/>
-  </label>;
+type Access = { membersCanAdd: boolean; membersCanEdit: boolean };
+
+function AccessOptions({ value, change }: { value: Access; change: (next: Access) => void }) {
+  return <fieldset className="visibility-list">
+    <legend>Member permissions</legend>
+    <label className="visibility-item">
+      <span><strong>Let all members add people</strong>
+        <small>Members can add friends and send invitations.</small>
+      </span>
+      <input type="checkbox" checked={value.membersCanAdd} onChange={e => change({ ...value, membersCanAdd: e.target.checked })}/>
+    </label>
+    <label className="visibility-item">
+      <span><strong>Let all members edit group details</strong>
+        <small>Members can change the name, description and photo.</small>
+      </span>
+      <input type="checkbox" checked={value.membersCanEdit} onChange={e => change({ ...value, membersCanEdit: e.target.checked })}/>
+    </label>
+    <p className="hint">Only the creator and admins can change permissions or delete the group.</p>
+  </fieldset>;
 }
 
 export function MemberAccess({ group, save }: { group: Group; save: Save }) {
-  const [enabled, setEnabled] = useState(!!group.membersCanAdd);
+  const [access, setAccess] = useState({ membersCanAdd: !!group.membersCanAdd, membersCanEdit: !!group.membersCanEdit });
+  const [admins, setAdmins] = useState(group.adminIds ?? []);
+  if (!isGroupAdmin(group)) return <p className="sheet-body">Only the creator and admins can change permissions.</p>;
+  const owner = group.viewerId === group.ownerId;
   return <Form label="Save permissions" submit={() => save({ type: 'setMemberAccess', groupId: group.id,
-    revision: group.revision, membersCanAdd: enabled })}>
-    <AccessOption value={enabled} change={setEnabled}/>
-    {group.membersCanAdd && !enabled && <p className="hint">Turning this off also cancels unused invitations and links issued by other members.</p>}
+    revision: group.revision, ...access, adminIds: owner ? admins : undefined })}>
+    <AccessOptions value={access} change={setAccess}/>
+    {group.membersCanAdd && !access.membersCanAdd && <p className="hint">Turning off additions cancels unused invitations and links from non-admin members.</p>}
+    {owner && <fieldset className="visibility-list">
+      <legend>Group admins</legend>
+      <p className="hint">Admins can add people, edit details, change permissions and delete this group for everyone. Only you can appoint admins.</p>
+      {group.adminCandidates?.length ? group.members.filter(m => group.adminCandidates?.includes(m.id)).map(m =>
+        <label className="visibility-item" key={m.id}>
+          <strong>{m.name}</strong>
+          <input type="checkbox" aria-label={`Make ${m.name} an admin`} checked={admins.includes(m.id)}
+            onChange={e => setAdmins(e.target.checked ? [...admins, m.id] : admins.filter(id => id !== m.id))}/>
+        </label>) : <small>Members can become admins after joining with an account.</small>}
+    </fieldset>}
   </Form>;
 }
 
 export function NewGroup({ save, profile, client, groups }: PeopleProps & { profile: string }) {
   const [selected, select] = useState<Person[]>([]);
-  const [membersCanAdd, setMembersCanAdd] = useState(false);
+  const [access, setAccess] = useState({ membersCanAdd: false, membersCanEdit: false });
   const [name, setName] = useState('');
   const [friends, setFriends] = useState('');
   const [theme, setTheme] = useState<Group['theme']>('trip');
@@ -40,7 +65,7 @@ export function NewGroup({ save, profile, client, groups }: PeopleProps & { prof
     if (new Set([profile, ...names].map(n => n.toLowerCase())).size !== names.length + 1) {
       throw new Error('Use distinct names to tell people apart. You are already included.');
     }
-    return save({ type: 'createGroup', name, names, theme, currency, membersCanAdd,
+    return save({ type: 'createGroup', name, names, theme, currency, ...access,
       peerIds: client && selected.length ? selected.map(person => person.id) : undefined });
   }}>
     <label>Group name<input required maxLength={60} value={name} onChange={e => setName(e.target.value)} placeholder="Goa trip"/></label>
@@ -53,7 +78,7 @@ export function NewGroup({ save, profile, client, groups }: PeopleProps & { prof
     <label>Friends’ names<input value={friends} onChange={e => setFriends(e.target.value)} placeholder="Rahul, Priya"/>
       <small>Separate names with commas. You ({profile}) are already included.
         {client && ' Typed names create unlinked slots. Share links later from Members.'}</small></label>
-    {client && <AccessOption value={membersCanAdd} change={setMembersCanAdd}/>}
+    {client && <AccessOptions value={access} change={setAccess}/>}
     <label>Currency<select value={currency} onChange={event => setCurrency(event.target.value as Group['currency'])}>
       {currencies.map(code => <option key={code} value={code}>{code}</option>)}
     </select><small>One currency per group. It locks after the first expense.</small></label>
@@ -61,33 +86,10 @@ export function NewGroup({ save, profile, client, groups }: PeopleProps & { prof
   </Form>;
 }
 
-export function GroupSettings({ group, save }: { group: Group; save: Save }) {
-  const initial = group.expenseRounding?.mode ?? 'none';
-  const [enabled, setEnabled] = useState(initial !== 'none');
-  const [direction, setDirection] = useState<'up' | 'down'>(initial === 'up' ? 'up' : 'down');
-  const mode = enabled ? direction : 'none';
-  return <Form label="Save settings" disabled={mode === initial} submit={() =>
-    save({ type: 'setExpenseRounding', groupId: group.id, revision: group.revision, mode })}>
-    <fieldset>
-      <legend>{group.name}</legend>
-      <label className="checkbox-row"><input type="checkbox" role="switch" checked={enabled}
-        onChange={event => setEnabled(event.target.checked)}/>Round new expenses</label>
-      {enabled && <div className="segments">
-        <button type="button" aria-pressed={direction === 'up'} onClick={() => setDirection('up')}>Round up</button>
-        <button type="button" aria-pressed={direction === 'down'} onClick={() => setDirection('down')}>Round down</button>
-      </div>}
-      <p className="hint">{enabled
-        ? 'Round each person’s share independently to whole units. The bill stays unchanged; any difference is a separate adjustment to the first payer’s balance.'
-        : 'Keep shares exact to two decimal places.'}</p>
-    </fieldset>
-    <p className="hint">This sets the default for everyone in the group. You can change it on each expense. Existing expenses won’t change.</p>
-  </Form>;
-}
-
 export function NewMember({ group, save, client, groups }: PeopleProps & { group: Group }) {
   const [name, setName] = useState('');
   const [selected, select] = useState<Person[]>([]);
-  if (!canAddMembers(group)) return <p className="sheet-body">Only the owner can add members now.</p>;
+  if (!canAddMembers(group)) return <p className="sheet-body">Only the creator and admins can add members now.</p>;
   return <Form label={selected.length > 1 ? `Add ${selected.length} people` : 'Add member'} submit={() => {
     const target = { groupId: group.id, revision: group.revision };
     if (client && selected.length) return save({ type: 'addPeople', ...target, peerIds: selected.map(person => person.id) });

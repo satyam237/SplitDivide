@@ -20,16 +20,19 @@ import { VoidPayment } from '../features/balances/void';
 import { ExpenseForm } from '../features/expenses/form';
 import { VoidExpense } from '../features/expenses/void';
 import { GroupDetail } from '../features/groups/detail';
+import { DeleteGroup, GroupSettings } from '../features/groups/settings';
 import { Insights } from '../features/insights';
 import { InstallApp } from '../features/install';
 import { ClaimInvite, GroupInvitations, ManageInvite, clearInviteLink, useInviteLink } from '../features/groups/invites';
 import { SharedWorkspace } from '../features/identity/workspace';
 import { PasswordSettings } from '../features/identity/password';
-import { GroupSettings, MemberAccess, NewGroup, NewMember } from '../features/groups/forms';
+import { MemberAccess, NewGroup, NewMember } from '../features/groups/forms';
 import { GroupList, Summary } from '../features/home/overview';
 import { PersonalForm, DeleteRecord } from '../features/personal/form';
 import { PersonalLedger, RecordDetail } from '../features/personal/ledger';
 import { ScheduleAlerts } from '../features/schedule';
+import { preferencesKey } from '../features/schedule/dates';
+import { update as updateSchedule } from '../features/schedule/preferences';
 import { AcceptFriendInvite, useFriendInviteLink } from '../features/social/friend-invite';
 import { Avatar, Logo, Sheet, warmSheet, who } from '../ui/elements';
 import { Form } from '../ui/form';
@@ -51,7 +54,7 @@ const pages = [
 const views = [...pages, { id: 'you', label: 'You', icon: CircleUserRound, href: '/?view=you' }];
 
 type Modal = { kind: 'New group' | 'Account' | 'Remove sample groups' }
-  | { kind: 'Add member' | 'Group permissions' | 'Group settings'; group: Group }
+  | { kind: 'Add member' | 'Group permissions' | 'Group settings' | 'Delete group'; group: Group }
   | { kind: 'Remove member'; group: Group; memberId: string }
   | { kind: 'Delete account' }
   | { kind: 'Group invite'; group: Group; memberId: string }
@@ -139,6 +142,12 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
   const inspect = (group: Group, entry: Entry) => open({ kind: 'Details', group, entry });
   const submit: Save = async command => {
     await save(command);
+    if (command.type === 'deleteGroup') {
+      if (!shared) updateSchedule(preferencesKey(), current => ({
+        ...current, drafts: current.drafts.filter(draft => draft.groupId !== command.groupId),
+      }));
+      router.replace('/?view=groups');
+    }
     if (command.type === 'addExpense' && modal?.kind === 'Add expense') modal.onPosted?.();
     open(null);
   };
@@ -167,7 +176,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       </button>
     </div>}
     {group ? <GroupDetail group={group} tab={tab === 'balances' || tab === 'members' ? tab : 'expenses'}
-      client={shared} refresh={refresh} permissions={() => open({ kind: 'Group permissions', group })}
+      client={shared} refresh={refresh}
+      permissions={() => open({ kind: 'Group permissions', group })}
       addMember={() => open({ kind: 'Add member', group })} addExpense={add} inspect={inspect}
       settings={() => open({ kind: 'Group settings', group })}
       manageInvite={shared ? memberId => open({ kind: 'Group invite', group, memberId }) : undefined}
@@ -251,10 +261,16 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
     {modal && !(shared && token) && <Sheet key={modal.kind} title={modal.kind} busy={saving} close={() => open(null)}>
       {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} groups={groups} client={shared?.social}/>}
       {modal.kind === 'Account' && <AccountSettings client={shared?.social} profile={profile} save={save} onDone={() => open(null)}/>}
-      {modal.kind === 'Group settings' && modalGroup && modalGroup.ownerId === modalGroup.viewerId &&
-        <GroupSettings group={modalGroup} save={submit}/>}
       {modal.kind === 'Add member' && modalGroup && <NewMember group={modalGroup} save={submit} groups={groups} client={shared?.social}/>}
-      {modal.kind === 'Group permissions' && modalGroup && <MemberAccess group={modalGroup} save={submit}/>}
+      {(modal.kind === 'Group settings' || modal.kind === 'Group permissions' || modal.kind === 'Delete group') && modalGroup && (
+        modal.group.revision !== modalGroup.revision
+          ? <p className="sheet-body" role="alert">This group changed. Close and reopen settings to review the latest details.</p>
+          : modal.kind === 'Group permissions' ? <MemberAccess group={modalGroup} save={submit}/>
+          : modal.kind === 'Delete group' ? <DeleteGroup group={modalGroup} save={submit} cancel={() => open(null)}/>
+          : <GroupSettings group={modalGroup} save={submit}
+            permissions={shared ? () => open({ kind: 'Group permissions', group: modalGroup }) : undefined}
+            remove={() => open({ kind: 'Delete group', group: modalGroup })}/>
+      )}
       {modal.kind === 'Remove member' && modalGroup && <Form label="Remove member" submit={() => submit({
         type: 'removeMember', groupId: modalGroup.id, revision: modalGroup.revision, memberId: modal.memberId,
       })}>

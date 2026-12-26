@@ -65,7 +65,14 @@ async function queryLedger(db: Connection, personal: boolean, attachments: boole
                'settlement', (SELECT e.entry FROM splitdvide_private.entries e
                               WHERE e.group_id = g.id AND e.entry ->> 'kind' = 'settlementRoute'
                               ORDER BY e.revision DESC LIMIT 1),
-               'membersCanAdd', g.members_can_add,
+               'description', g.description, 'photo', g.photo,
+               'membersCanAdd', g.members_can_add, 'membersCanEdit', g.members_can_edit,
+               'adminIds', ARRAY(SELECT m.id FROM splitdvide_private.members m
+                 WHERE m.group_id = g.id AND m.is_admin ORDER BY m.position),
+               'adminCandidates', CASE WHEN viewer.role = 'owner' THEN ARRAY(
+                 SELECT m.id FROM splitdvide_private.members m WHERE m.group_id = g.id
+                   AND m.role = 'member' AND m.account_id IS NOT NULL AND m.removed_at IS NULL ORDER BY m.position
+               ) END,
                'pendingCount', (SELECT count(*) FROM splitdvide_private.group_invitations i
                  WHERE i.group_id = g.id AND i.expires_at > statement_timestamp()),
                'pendingInvites', COALESCE((
@@ -82,12 +89,12 @@ async function queryLedger(db: Connection, personal: boolean, attachments: boole
                'expenseRounding', (SELECT e.entry FROM splitdvide_private.entries e
                                    WHERE e.group_id = g.id AND e.entry ->> 'kind' = 'expenseRounding'
                                    ORDER BY e.revision DESC LIMIT 1),
-               'inviteSlots', CASE WHEN viewer.role = 'owner' OR g.members_can_add THEN COALESCE((
+               'inviteSlots', CASE WHEN viewer.role = 'owner' OR viewer.is_admin OR g.members_can_add THEN COALESCE((
                  SELECT jsonb_agg(m.id ORDER BY m.position) FROM splitdvide_private.members m
                  WHERE m.group_id = g.id AND m.account_id IS NULL AND m.removed_at IS NULL
                    AND (viewer.role = 'owner' OR m.added_by = viewer.id)
                ), '[]'::jsonb) END,
-               'issuedInvites', CASE WHEN viewer.role = 'owner' OR g.members_can_add THEN COALESCE((
+               'issuedInvites', CASE WHEN viewer.role = 'owner' OR viewer.is_admin OR g.members_can_add THEN COALESCE((
                  SELECT jsonb_agg(jsonb_build_object('memberId', i.member_id, 'expiresAt',
                    to_char(i.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) ORDER BY i.member_id)
                  FROM splitdvide_private.invites i JOIN splitdvide_private.members m
@@ -128,13 +135,28 @@ async function lockAccount(tx: Connection, id: string, profile: string) {
   return account.profile;
 }
 
-async function lockGroup(tx: Connection, actorId: string, groupId: string, permission: 'owner' | 'add' | 'member') {
+function groupPermission(command: Extract<Command, { groupId: string }>) {
+  switch (command.type) {
+    case 'removeMember':
+    case 'setExpenseRounding':
+    case 'setSettlementRoute': return 'owner';
+    case 'setMemberAccess': return command.adminIds ? 'owner' : 'admin';
+    case 'deleteGroup': return 'admin';
+    case 'updateGroup': return command.rounding === undefined ? 'edit' : 'owner';
+    case 'addPeople':
+    case 'addMember': return 'add';
+    default: return 'member';
+  }
+}
+
+async function lockGroup(tx: Connection, actorId: string, groupId: string, permission: ReturnType<typeof groupPermission>) {
   const [group] = await tx.query<{ revision: number; delegate: string | null }>(`
     SELECT g.revision, CASE WHEN viewer.role <> 'owner' THEN viewer.id END AS delegate
     FROM splitdvide_private.groups g
     JOIN splitdvide_private.members viewer ON viewer.group_id = g.id AND viewer.account_id = $1 AND viewer.removed_at IS NULL
-    WHERE g.id = $2 AND ($3 = 'member' OR viewer.role = 'owner' OR ($3 = 'add' AND g.members_can_add))
-    FOR UPDATE OF g
+    WHERE g.id = $2 AND ($3 = 'member' OR viewer.role = 'owner' OR ($3 <> 'owner' AND viewer.is_admin)
+      OR ($3 = 'add' AND g.members_can_add) OR ($3 = 'edit' AND g.members_can_edit))
+    FOR UPDATE OF g, viewer
   `, [actorId, groupId, permission]);
   if (!group) throw new LedgerError('forbidden');
   return group;
@@ -192,6 +214,22 @@ export function createSharedStore(db: Database): SharedStore {
       actorId, profile, groupId);
   }
 
+  async function deleteGroups(tx: Connection, ids: string[]) {
+    await tx.query(`
+      DELETE FROM splitdvide_private.reminder_queue q USING splitdvide_private.recurring_rules r
+      WHERE q.kind = 'recurring' AND q.ref = r.id::text AND r.group_id = ANY($1::text[])
+    `, [ids]);
+    await tx.query('DELETE FROM splitdvide_private.recurring_rules WHERE group_id = ANY($1::text[])', [ids]);
+    if (await attachmentsAvailable(tx)) {
+      await tx.query('DELETE FROM splitdvide_private.attachments WHERE group_id = ANY($1::text[])', [ids]);
+    }
+    await tx.query('DELETE FROM splitdvide_private.entries WHERE group_id = ANY($1::text[])', [ids]);
+    await tx.query('DELETE FROM splitdvide_private.invites WHERE group_id = ANY($1::text[])', [ids]);
+    // Pending account invitations cascade from the inviter's membership.
+    await tx.query('DELETE FROM splitdvide_private.members WHERE group_id = ANY($1::text[])', [ids]);
+    await tx.query('DELETE FROM splitdvide_private.groups WHERE id = ANY($1::text[])', [ids]);
+  }
+
   return {
     read: account => safe(() => {
       const { actorId, profile } = scope(account);
@@ -205,6 +243,7 @@ export function createSharedStore(db: Database): SharedStore {
       const { operationId, command } = parsed.data;
       if (('name' in command && !isDatabaseText(command.name)) ||
           (command.type === 'createGroup' && !command.names.every(isDatabaseText)) ||
+          (command.type === 'updateGroup' && !isDatabaseText(command.description)) ||
           ((command.type === 'addExpense' || command.type === 'reviseExpense') &&
             (!isDatabaseText(command.description) ||
               !(command.guests ?? []).every(person => isDatabaseText(person.name)) ||
@@ -231,7 +270,9 @@ export function createSharedStore(db: Database): SharedStore {
             SELECT 1 FROM jsonb_array_elements(response -> 'groups') AS saved(group_data)
             WHERE NOT EXISTS (
               SELECT 1 FROM splitdvide_private.members m
-              WHERE m.group_id = saved.group_data ->> 'id' AND m.account_id = $1 AND m.removed_at IS NULL
+              JOIN splitdvide_private.groups g ON g.id = m.group_id
+              -- Never replay a deleted group's data if its client-supplied ID is reused.
+              WHERE g.created_at <= operations.committed_at AND m.group_id = saved.group_data ->> 'id' AND m.account_id = $1 AND m.removed_at IS NULL
             )
           ) THEN response END AS response
           FROM splitdvide_private.operations WHERE actor_id = $1 AND operation_id = $2
@@ -244,10 +285,7 @@ export function createSharedStore(db: Database): SharedStore {
 
         let before: Ledger = { profile: savedProfile, groups: [], personal: [] };
         if ('groupId' in command) {
-          const permission = command.type === 'setExpenseRounding' || command.type === 'setMemberAccess' ||
-            command.type === 'setSettlementRoute' || command.type === 'removeMember'
-            ? 'owner' : command.type === 'addMember' || command.type === 'addPeople' ? 'add' : 'member';
-          const { revision } = await lockGroup(tx, actorId, command.groupId, permission);
+          const { revision } = await lockGroup(tx, actorId, command.groupId, groupPermission(command));
           if (revision !== command.revision) throw new LedgerError('conflict');
           before = await readLedger(tx, actorId, profile, command.groupId);
           if (!before.groups.length) throw new LedgerError('forbidden');
@@ -320,9 +358,10 @@ export function createSharedStore(db: Database): SharedStore {
         if (command.type === 'createGroup') {
           const group = changed.groups[0];
           const [inserted] = await tx.query<{ id: string }>(`
-            INSERT INTO splitdvide_private.groups (id, name, theme, currency, members_can_add) VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO splitdvide_private.groups (id, name, theme, currency, members_can_add, members_can_edit)
+            VALUES ($1, $2, $3, $4, $5, $6)
             ON CONFLICT (id) DO NOTHING RETURNING id
-          `, [group.id, group.name, group.theme, group.currency, group.membersCanAdd ?? false]);
+          `, [group.id, group.name, group.theme, group.currency, group.membersCanAdd ?? false, group.membersCanEdit ?? false]);
           if (!inserted) throw new LedgerError('conflict');
           await tx.query('INSERT INTO splitdvide_private.social_profiles (account_id) VALUES ($1) ON CONFLICT DO NOTHING', [actorId]);
           await insertMembers(tx, group, 0, [actorId, ...command.names.map(() => null), ...linked]);
@@ -332,6 +371,10 @@ export function createSharedStore(db: Database): SharedStore {
             [actorId, changed.profile]);
           await tx.query('UPDATE splitdvide_private.members SET name = $2 WHERE account_id = $1',
             [actorId, changed.profile]);
+        } else if (command.type === 'deleteGroup') {
+          // Fire the private revision hint while every linked member still exists.
+          await advanceRevision(tx, actorId, command.groupId, command.revision);
+          await deleteGroups(tx, [command.groupId]);
         } else if ('groupId' in command) {
           // The snapshot contains only the locked, authorized group in this branch.
           const group = changed.groups[0];
@@ -341,13 +384,24 @@ export function createSharedStore(db: Database): SharedStore {
             await invitePeople(tx, group.id, group.viewerId, people.invitations);
           }
           await advanceRevision(tx, actorId, group.id, command.revision);
+          if (command.type === 'updateGroup') {
+            await tx.query('UPDATE splitdvide_private.groups SET name = $2, description = $3, photo = $4 WHERE id = $1',
+              [group.id, command.name, command.description, command.photo]);
+          }
           if (command.type === 'setMemberAccess') {
-            await tx.query('UPDATE splitdvide_private.groups SET members_can_add = $2 WHERE id = $1',
-              [group.id, command.membersCanAdd]);
+            await tx.query('UPDATE splitdvide_private.groups SET members_can_add = $2, members_can_edit = $3 WHERE id = $1',
+              [group.id, command.membersCanAdd, group.membersCanEdit ?? false]);
+            if (command.adminIds) {
+              await tx.query(`
+                UPDATE splitdvide_private.members SET is_admin = (id = ANY($2::text[]))
+                WHERE group_id = $1 AND role = 'member' AND removed_at IS NULL AND account_id IS NOT NULL
+                  AND is_admin <> (id = ANY($2::text[]))
+              `, [group.id, command.adminIds]);
+            }
             if (!command.membersCanAdd) await revokeDelegated(tx, group.id, null);
           } else if (command.type === 'removeMember') {
             const [removed] = await tx.query<{ id: string }>(`
-              UPDATE splitdvide_private.members SET removed_at = clock_timestamp()
+              UPDATE splitdvide_private.members SET removed_at = clock_timestamp(), is_admin = false
               WHERE group_id = $1 AND id = $2 AND removed_at IS NULL RETURNING id
             `, [group.id, command.memberId]);
             if (!removed) throw new LedgerError('invalid');
@@ -370,11 +424,11 @@ export function createSharedStore(db: Database): SharedStore {
               WHERE group_id = $1 AND id = $2 RETURNING id
             `, [group.id, command.id, group.revision, JSON.stringify(entry)]);
             if (!updated) throw new LedgerError('invalid');
-          } else if (command.type !== 'addMember' && command.type !== 'addPeople') {
-            // Group settings are append-only, owner-authored events, not financial entries.
-            // The group revision lock and commit hint cover both kinds of writes.
+          } else if (command.type !== 'addMember' && command.type !== 'addPeople' &&
+              (command.type !== 'updateGroup' || command.rounding !== undefined)) {
+            // A combined details + rounding save emits only the owner-authored rounding event.
             const event = command.type === 'setSettlementRoute' ? group.settlement
-              : command.type === 'setExpenseRounding' ? group.expenseRounding : group.entries[0];
+              : command.type === 'setExpenseRounding' || command.type === 'updateGroup' ? group.expenseRounding : group.entries[0];
             await tx.query(`
               INSERT INTO splitdvide_private.entries (group_id, revision, entry) VALUES ($1, $2, $3::text::jsonb)
             `, [group.id, group.revision, JSON.stringify(event)]);
@@ -566,17 +620,8 @@ export function createSharedStore(db: Database): SharedStore {
         await tx.query('DELETE FROM splitdvide_private.friendships WHERE account_a = $1 OR account_b = $1', [actorId]);
         await tx.query('DELETE FROM splitdvide_private.reminder_queue WHERE account_id = $1', [actorId]);
         await tx.query('DELETE FROM splitdvide_private.reminder_preferences WHERE account_id = $1', [actorId]);
-        await tx.query('DELETE FROM splitdvide_private.recurring_rules WHERE created_by = $1 OR group_id = ANY($2::text[])',
-          [actorId, ids]);
-        if (ids.length) {
-          if (await attachmentsAvailable(tx)) {
-            await tx.query('DELETE FROM splitdvide_private.attachments WHERE group_id = ANY($1::text[])', [ids]);
-          }
-          await tx.query('DELETE FROM splitdvide_private.entries WHERE group_id = ANY($1::text[])', [ids]);
-          await tx.query('DELETE FROM splitdvide_private.invites WHERE group_id = ANY($1::text[])', [ids]);
-          await tx.query('DELETE FROM splitdvide_private.members WHERE group_id = ANY($1::text[])', [ids]);
-          await tx.query('DELETE FROM splitdvide_private.groups WHERE id = ANY($1::text[])', [ids]);
-        }
+        if (ids.length) await deleteGroups(tx, ids);
+        await tx.query('DELETE FROM splitdvide_private.recurring_rules WHERE created_by = $1', [actorId]);
         if (await attachmentsAvailable(tx)) {
           await tx.query('DELETE FROM splitdvide_private.attachments WHERE uploaded_by = $1 AND entry_id IS NULL',
             [actorId]);

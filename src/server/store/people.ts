@@ -48,12 +48,13 @@ export async function insertMembers(tx: Connection, group: Group, start: number,
 
 export async function revokeDelegated(tx: Connection, groupId: string, memberId: string | null) {
   await tx.query(`
-    DELETE FROM splitdvide_private.invites WHERE group_id = $1 AND delegated_by IS NOT NULL
-      AND ($2::text IS NULL OR delegated_by = $2)
+    DELETE FROM splitdvide_private.invites i USING splitdvide_private.members m
+    WHERE i.group_id = $1 AND i.group_id = m.group_id AND i.delegated_by = m.id
+      AND NOT m.is_admin AND ($2::text IS NULL OR i.delegated_by = $2)
   `, [groupId, memberId]);
   await tx.query(`
     DELETE FROM splitdvide_private.group_invitations i USING splitdvide_private.members m
-    WHERE i.group_id = $1 AND i.group_id = m.group_id AND i.inviter = m.id AND m.role <> 'owner'
+    WHERE i.group_id = $1 AND i.group_id = m.group_id AND i.inviter = m.id AND m.role <> 'owner' AND NOT m.is_admin
       AND ($2::text IS NULL OR i.inviter = $2)
   `, [groupId, memberId]);
 }
@@ -74,7 +75,7 @@ export async function respondToInvitation(tx: Connection, actorId: string, profi
     DELETE FROM splitdvide_private.group_invitations i USING splitdvide_private.members m,
       splitdvide_private.groups g
     WHERE i.id = $1 AND i.group_id = g.id AND m.group_id = g.id AND m.id = i.inviter
-      AND i.expires_at > clock_timestamp() AND m.removed_at IS NULL AND (m.role = 'owner' OR g.members_can_add)
+      AND i.expires_at > clock_timestamp() AND m.removed_at IS NULL AND (m.role = 'owner' OR m.is_admin OR g.members_can_add)
     RETURNING m.account_id AS author
   `, [input.id]);
   if (!invite) throw new LedgerError('forbidden');

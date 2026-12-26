@@ -44,7 +44,7 @@ export function Summary({ groups, client }: { groups: Group[]; client?: SocialCl
 
 export function GroupList({ groups }: { groups: Group[] }) {
   return <div className="panel group-list">{groups.map(group => <Link className="row group-row" prefetch={false} key={group.id} href={`/?group=${group.id}`}>
-    <GroupArt theme={group.theme}/>
+    <GroupArt theme={group.theme} photo={group.photo}/>
     <span className="row-content"><strong>{group.name} <small className="subtle">{group.currency}</small></strong><span className="group-meta">
       <Members members={activeMembers(group)}/><small>{activeMembers(group).length} {activeMembers(group).length === 1 ? 'member' : 'members'}</small>
     </span></span>

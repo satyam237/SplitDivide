@@ -20,6 +20,20 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+export async function deletePreviewReceipts(ids: Set<string>) {
+  if (!ids.size) return;
+  const db = await openDatabase();
+  try {
+    const transaction = db.transaction(storeName, 'readwrite');
+    const files = transaction.objectStore(storeName);
+    for (const id of ids) files.delete(id);
+    await new Promise<void>((resolve, reject) => {
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally { db.close(); }
+}
+
 /** Device-only receipt storage. Shared mode keeps bytes in the private server store instead. */
 export const previewAttachments: AttachmentClient = {
   async upload(_groupId, file) {
