@@ -2,10 +2,12 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, ChevronRight, Eye, EyeOff } from 'lucide-react';
 import type { Currency, Group } from '../../contracts/ledger';
+import type { SocialClient } from '../../contracts/messaging';
 import { activeMembers, money, myBalance } from '../../domain/money';
 import { Balance, GroupArt, Members } from '../../ui/elements';
+import { BalanceHighlights, SharedBalanceHighlights } from './balance-highlights';
 
-export function Summary({ groups }: { groups: Group[] }) {
+export function Summary({ groups, client }: { groups: Group[]; client?: SocialClient }) {
   const [hidden, setHidden] = useState(false);
   const currencies = [...new Set<Currency>(groups.map(group => group.currency ?? 'INR'))];
   const totals = currencies.map(currency => {
@@ -15,26 +17,29 @@ export function Summary({ groups }: { groups: Group[] }) {
     return { currency, credit, debt, net: credit - debt };
   });
   const single = totals.length <= 1 ? totals[0] : undefined;
-  return <section className="summary" aria-label="Balance overview">
-    <div className="summary-text">
-      <div className="summary-label">{single ? 'Total balance' : 'Balances by currency'}
-        <button className="icon-button" aria-label={hidden ? 'Show summary amounts' : 'Hide summary amounts'} onClick={() => setHidden(!hidden)}>
-          {hidden ? <EyeOff size={18}/> : <Eye size={18}/>}
-        </button>
-      </div>
-      {single && <>
-        <p className="total">{hidden ? '••••' : `${single.net > 0 ? '+' : ''}${money(single.net, single.currency)}`}</p>
-        <div className="summary-pair">
-          <div><span><ArrowDownLeft/>You’re owed</span><strong>{hidden ? '••••' : money(single.credit, single.currency)}</strong></div>
-          <div><span><ArrowUpRight/>You owe</span><strong>{hidden ? '••••' : money(single.debt, single.currency)}</strong></div>
+  return <>
+    <section className="summary" aria-label="Balance overview">
+      <div className="summary-text">
+        <div className="summary-label">{single ? 'Total balance' : 'Balances by currency'}
+          <button className="icon-button" aria-label={hidden ? 'Show summary amounts' : 'Hide summary amounts'} onClick={() => setHidden(!hidden)}>
+            {hidden ? <EyeOff size={18}/> : <Eye size={18}/>}
+          </button>
         </div>
-      </>}
-      {!single && totals.map(item => <div className="summary-pair" key={item.currency}>
-        <div><span>{item.currency} · <ArrowDownLeft/>You’re owed</span><strong>{hidden ? '••••' : money(item.credit, item.currency)}</strong></div>
-        <div><span>{item.currency} · <ArrowUpRight/>You owe</span><strong>{hidden ? '••••' : money(item.debt, item.currency)}</strong></div>
-      </div>)}
-    </div>
-  </section>;
+        {single && <>
+          <p className="total">{hidden ? '••••' : `${single.net > 0 ? '+' : ''}${money(single.net, single.currency)}`}</p>
+          <div className="summary-pair">
+            <div><span><ArrowDownLeft/>You’re owed</span><strong>{hidden ? '••••' : money(single.credit, single.currency)}</strong></div>
+            <div><span><ArrowUpRight/>You owe</span><strong>{hidden ? '••••' : money(single.debt, single.currency)}</strong></div>
+          </div>
+        </>}
+        {!single && totals.map(item => <div className="summary-pair" key={item.currency}>
+          <div><span>{item.currency} · <ArrowDownLeft/>You’re owed</span><strong>{hidden ? '••••' : money(item.credit, item.currency)}</strong></div>
+          <div><span>{item.currency} · <ArrowUpRight/>You owe</span><strong>{hidden ? '••••' : money(item.debt, item.currency)}</strong></div>
+        </div>)}
+      </div>
+    </section>
+    {!hidden && (client ? <SharedBalanceHighlights groups={groups} client={client}/> : <BalanceHighlights groups={groups}/>)}
+  </>;
 }
 
 export function GroupList({ groups }: { groups: Group[] }) {
