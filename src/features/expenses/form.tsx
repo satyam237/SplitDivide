@@ -4,6 +4,7 @@ import type { AttachmentMeta } from '../../contracts/attachments';
 import { categories, type Expense, type Group, type ReceiptItem, type RoundingMode, type Save, type Share } from '../../contracts/ledger';
 import { dateLabel, localDate } from '../../domain/dates';
 import { allocateRemainder, money, currencySymbol, parseMoney, roundingAdjustment, roundSplit, splitEqual, splitWeighted } from '../../domain/money';
+import { expenseRepayments } from '../../domain/money/expense-payments';
 import { parseNaturalExpense } from '../../domain/natural';
 import { Avatar, who } from '../../ui/elements';
 import { Form } from '../../ui/form';
@@ -352,6 +353,9 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
       : { type: 'addExpense', ...values });
   }} disabled={uploading}>
     {editing && <p className="hint">Saving keeps the current version in the expense history.</p>}
+    {editing && expenseRepayments(group, editing.id).length > 0 && <p className="hint">
+      Recorded share payments will stay as they are. Saving updates only the remaining balance, including any amount to return.
+    </p>}
     <details className="scan-receipt natural-entry">
       <summary>Describe the expense</summary>
       <label>Expense sentence

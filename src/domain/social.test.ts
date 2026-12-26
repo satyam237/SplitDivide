@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { PublicProfile } from '../contracts/social';
 import { seedDirectory } from '../fixtures/social';
-import { emptyPublicProfile } from '../contracts/social';
-import { listFriends, listSharedFriends, personKey, profileRows } from './social';
+import { emptyPublicProfile, toPublicProfile } from '../contracts/social';
+import { listFriends, listSharedFriends, personKey } from './social';
 import { preview } from '../fixtures/preview';
 
 describe('social helpers', () => {
@@ -49,20 +49,17 @@ describe('social helpers', () => {
     expect(personKey('Rahul')).toBe(personKey(' rahul '));
   });
 
-  it('blanks hidden or missing profile values so they cannot be rendered', () => {
+  it('exposes only the visible username and optional one-line description', () => {
     const profile: PublicProfile = {
-      username: 'rahul_s', email: 'hidden@example.test', phone: '',
-      visibility: { name: 'public', username: 'public', email: 'private', phone: 'public' },
-      provided: { username: true, email: true, phone: false },
+      username: 'rahul_s', description: 'Always up for a chai.', email: 'hidden@example.test', phone: '+91 90000 00001',
+      visibility: { name: 'private', username: 'public', email: 'public', phone: 'public' },
+      provided: { username: true, email: true, phone: true },
     };
-    const rows = profileRows('Rahul', profile);
-    expect(rows).toEqual([
-      { field: 'name', label: 'Name', value: 'Rahul', provided: true, visible: true },
-      { field: 'username', label: 'Username', value: 'rahul_s', provided: true, visible: true },
-      { field: 'email', label: 'Email', value: '', provided: true, visible: false },
-      { field: 'phone', label: 'Phone', value: '', provided: false, visible: false },
-    ]);
-    expect(JSON.stringify(rows)).not.toContain('hidden@example.test');
+    const visible = toPublicProfile(profile);
+    expect(visible).toMatchObject({ username: 'rahul_s', description: 'Always up for a chai.', email: '', phone: '' });
+    expect(JSON.stringify(visible)).not.toContain('hidden@example.test');
+    expect(JSON.stringify(visible)).not.toContain('90000');
+    expect(toPublicProfile({ ...profile, username: '' }).username).toBe('');
   });
 
   it('uses a private empty profile when a friend has not shared details', () => {

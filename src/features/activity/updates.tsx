@@ -19,7 +19,7 @@ function difference(before: number, after: number, currency: string) {
 }
 
 function NoticeBody({ notice }: { notice: ExpenseNotice }) {
-  const { group, revision, before, shareChanges, payerChanges, balanceImpact } = notice;
+  const { group, revision, before, shareChanges, payerChanges, balanceImpact, paidBalance } = notice;
   const currency = group.currency;
   const ownShare = shareChanges.find(part => part.memberId === group.viewerId);
   return <div className="min-w-0 grow">
@@ -35,7 +35,9 @@ function NoticeBody({ notice }: { notice: ExpenseNotice }) {
       Your share: {money(ownShare.before, currency)} → {money(ownShare.after, currency)}
       {' '}({difference(ownShare.before, ownShare.after, currency)})
     </p>}
-    <p>Your balance impact: {signedMoney(balanceImpact, currency)}</p>
+    {paidBalance ? <p>Your balance on this expense after recorded payments:
+      {' '}{signedMoney(paidBalance.before, currency)} → {signedMoney(paidBalance.after, currency)}</p>
+      : <p>Your balance impact: {signedMoney(balanceImpact, currency)}</p>}
     <details className="mt-1">
       <summary className="cursor-pointer font-semibold">View split changes</summary>
       {before.description !== revision.description && <p>{before.description} → {revision.description}</p>}

@@ -98,10 +98,10 @@ function ConversationPanel({ client, peerId, friendName }: Props) {
   }
 
   const ready = !!view?.peerDevices.length && !denied;
-  return <section className="friend-chat" aria-labelledby={`${inputId}-title`}>
-    <div className="section-head">
-      <h2 id={`${inputId}-title`}>Messages</h2>
+  return <section className="friend-chat" aria-label={`Chat with ${friendName}`}>
+    <div className="chat-status">
       <span className="lock-pill"><Lock size={13} aria-hidden="true"/> Encrypted</span>
+      <span className="hint">Only you and {friendName} can read these messages.</span>
     </div>
     <div className="panel chat-card">
       <div className="chat-log" role="log" aria-live="polite" aria-label={`Messages with ${friendName}`}

@@ -27,7 +27,7 @@ import { ClaimInvite, GroupInvitations, ManageInvite, clearInviteLink, useInvite
 import { SharedWorkspace } from '../features/identity/workspace';
 import { PasswordSettings } from '../features/identity/password';
 import { MemberAccess, NewGroup, NewMember } from '../features/groups/forms';
-import { GroupList, Summary } from '../features/home/overview';
+import { GroupList, NewGroupNotice, Summary } from '../features/home/overview';
 import { PersonalForm, DeleteRecord } from '../features/personal/form';
 import { PersonalLedger, RecordDetail } from '../features/personal/ledger';
 import { ScheduleAlerts } from '../features/schedule';
@@ -134,6 +134,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
   const tab = params.get('tab');
   const socialTab = tab === 'friends' ? 'friends' : 'groups';
   const friendKey = params.get('friend') ?? '';
+  const directMessage = page.id === 'social' && socialTab === 'friends' && !!friendKey;
   const create = () => open({ kind: 'New group' });
   const personalUnavailable = page.id === 'personal' && query.data.personalEnabled === false;
   const addRecord = (direction: PersonalEntry['direction']) => open({ kind: 'New record', direction });
@@ -158,6 +159,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
   const addLabel = page.id === 'personal' ? 'Add record' : groups.length ? 'Add expense' : 'New group';
   const contentKey = `${page.id}:${group?.id ?? ''}:${tab ?? ''}:${friendKey}`;
   return <Frame view={page.id} contentKey={contentKey} profile={profile} add={personalUnavailable ? undefined : add} addLabel={addLabel} shared={!!shared}>
+    {shared && <NewGroupNotice groups={groups}/>}
     <ScheduleAlerts groups={groups} personal={query.data.personal} accountId={shared?.accountId} client={shared}/>
     <ExpenseUpdates groups={groups} inspect={inspect} all={page.id === 'activity'}/>
     {shared && friendAlreadyAdded && !friendToken && <div className="notice">
@@ -187,7 +189,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       pay={payment => open({ kind: 'Record payment', group, payment })}/> : shared && params.has('group') ?
       <section className="notice"><h1>Group unavailable</h1><p>This group doesn’t exist or isn’t shared with this account.</p>
         <Link className="text-action" href="/?view=groups">All groups</Link></section> : <>
-      <header className="page-head">
+      {!directMessage && <header className="page-head">
         <div className="grow min-w-0">
           {page.id === 'home' && <p className="date">{today}</p>}
           <h1>{page.id === 'home' ? `Hi, ${profile.split(' ')[0]}` : page.label}</h1>
@@ -197,7 +199,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
           {page.id === 'personal' && !personalUnavailable && <button className="primary desktop-add" onClick={add}><Plus/>Add record</button>}
           {page.id !== 'personal' && !!groups.length && <button className="primary desktop-add" onClick={add}><Plus/>Add expense</button>}
         </div>}
-      </header>
+      </header>}
       {shared && !!query.data.groupInvites?.length && (page.id === 'home' || page.id === 'social') &&
         <GroupInvitations invites={query.data.groupInvites} client={shared} refresh={refresh}/>}
       {page.id === 'you' ? <section className="profile-panel">
@@ -233,13 +235,13 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
           </div>
         </>}
         {page.id === 'social' && <>
-          <nav className="tabs social-tabs" aria-label="Social sections">
+          {!directMessage && <nav className="tabs social-tabs" aria-label="Social sections">
             {[
               { id: 'groups', label: 'Groups', href: '/?view=social&tab=groups' },
               { id: 'friends', label: 'Friends', href: '/?view=social&tab=friends' },
             ].map(item => <Link key={item.id} href={item.href} scroll={false}
               aria-current={socialTab === item.id ? 'page' : undefined}>{item.label}</Link>)}
-          </nav>
+          </nav>}
           {socialTab === 'groups'
             ? groups.length ? <GroupList groups={groups}/>
               : <div className="empty items-center">No groups yet. <button className="text-action" onClick={create}>Create a group</button></div>
@@ -300,12 +302,13 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
         <EarlierPaymentForm group={modal.group} initialCutoff={modal.beforeExpenseId} save={submit}/>}
       {modal.kind === 'Void payment' && <VoidPayment group={modalGroup ?? modal.group} payment={modal.payment} save={submit}/>}
       {modal.kind === 'Details' && detailEntry && <EntryDetail group={modalGroup ?? modal.group} entry={detailEntry}
-        repeat={repeat => open({ kind: 'Add expense', group: modal.group, repeat })}
         edit={expense => open({ kind: 'Edit expense', group: modal.group, expense })}
         voidEntry={expense => open({ kind: 'Void expense', group: modal.group, expense })}
         voidPayment={payment => open({ kind: 'Void payment', group: modal.group, payment })}
         recordEarlier={beforeExpenseId => open({ kind: 'Record earlier payment', group: modalGroup ?? modal.group, beforeExpenseId })}
         readAttachment={attachmentClient.read}
+        toggleSharePaid={(expense, { from, to, id: paymentId }, paid) => save({ type: 'setExpenseSharePaid', groupId: modal.group.id,
+          revision: (modalGroup ?? modal.group).revision, id: expense.id, version: expense.version, from, to, paid, paymentId })}
         togglePaid={(target, expense, guestId, paid) => save({ type: 'setGuestPaid', groupId: target.id,
           revision: target.revision, id: expense.id, version: expense.version, guestId, paid })}/>}
       {modal.kind === 'New record' && <PersonalForm initialDirection={modal.direction} save={submit}/>}

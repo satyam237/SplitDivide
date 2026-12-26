@@ -1,5 +1,10 @@
 import type { Expense, ExpenseRevision } from '../contracts/ledger';
 
+// When an expense is added on someone else's behalf, the designated payer owns edits.
+export function canEditExpense(expense: Expense, memberId: string) {
+  return !expense.voided && expense.payerId === memberId;
+}
+
 export function expenseValues(expense: Expense) {
   const { description, category, amount, date, payerId, method, shares, payers, guests, items, attachments } = expense;
   return { description, category, amount, date, payerId, method, shares,

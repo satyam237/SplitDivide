@@ -19,6 +19,12 @@ Use a disposable Supabase project. Follow [identity setup](src/server/identity/R
 3. Reload. Under **Balances**, you should be owed ₹2,000; the other two members each owe ₹1,000. Record a partial payment and verify group spending stays ₹3,000.
 4. The separate **Goa getaway** sample starts after step 3 in the [planned acceptance test](plan.md). Use it to try a ₹200 repayment.
 
+## Share a group with friends
+
+In shared mode, **Social → Friends** is your DM inbox. Tap a conversation to chat; tap a friend’s avatar or name in the chat header to see their profile and common groups. Send a link from **Invite a friend** (at the top when you have no friends, or below your conversations otherwise). Once the other person accepts, either of you can select the other under **New group → Friends & directory**. Group admins can also use **Members → Add member** and choose a friend. Selected friends see the group and its full history without a second invite; typed names remain invite-only.
+
+Set an optional one-line description and username in **You → Edit profile**. Public profiles show only your name, visible username, description and common groups; contact fields stay account-only.
+
 ## Record a missed payment
 
 Open **Balances → Record earlier payment** or open the original expense and choose **Mark paid**. Select the expense that came **after** the payment, check who paid whom, and enter the date and amount. The app uses the balance before that expense, even for two splits on the same day. The preview shows how the payment changes your current balance.

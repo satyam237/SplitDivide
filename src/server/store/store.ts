@@ -3,6 +3,8 @@ import { MAX_ATTACHMENT_BYTES, attachmentTypes, sniffAttachmentType, type Attach
 import { ledgerSchema, personName, requestSchema, type Command, type ExpenseAttachment, type Ledger } from '../../contracts/ledger';
 import { LedgerError, type Account, type InviteTarget, type SharedStore } from '../../contracts/shared';
 import { apply } from '../../domain/apply';
+import { canEditExpense } from '../../domain/expense';
+import { canSetExpenseSharePaid, expenseRepayments, repaymentToUndo } from '../../domain/money/expense-payments';
 import { checkCapacity, insertMembers, invitePeople, resolvePeople, respondToInvitation, revokeDelegated } from './people';
 import { rateLimit } from './ratelimit';
 
@@ -293,7 +295,7 @@ export function createSharedStore(db: Database): SharedStore {
             await checkCapacity(tx, before.groups[0], command.type === 'addMember' ? 1 : command.peerIds.length);
           }
           if (command.type === 'reviseExpense' || command.type === 'voidExpense' ||
-              command.type === 'voidPayment' || command.type === 'setGuestPaid') {
+              command.type === 'voidPayment' || command.type === 'setGuestPaid' || command.type === 'setExpenseSharePaid') {
             const current = before.groups[0];
             const entry = current?.entries.find(candidate => candidate.id === command.id);
             const expected = command.type === 'voidPayment' ? 'payment' : 'expense';
@@ -302,6 +304,11 @@ export function createSharedStore(db: Database): SharedStore {
               if (entry.kind !== 'expense') throw new LedgerError('invalid');
               if (entry.creatorId !== current.viewerId && entry.payerId !== current.viewerId) throw new LedgerError('forbidden');
               if (!(entry.guests ?? []).some(person => person.id === command.guestId)) throw new LedgerError('invalid');
+            } else if (command.type === 'setExpenseSharePaid') {
+              if (!canSetExpenseSharePaid(current.viewerId, command, command.paid)) throw new LedgerError('forbidden');
+            } else if (command.type === 'reviseExpense') {
+              if (entry.kind !== 'expense' || entry.voided) throw new LedgerError('invalid');
+              if (!canEditExpense(entry, current.viewerId)) throw new LedgerError('forbidden');
             } else if (entry.creatorId !== current.viewerId) throw new LedgerError('forbidden');
             if (entry.voided) throw new LedgerError('invalid');
             if (entry.version !== command.version) throw new LedgerError('conflict');
@@ -327,8 +334,8 @@ export function createSharedStore(db: Database): SharedStore {
               `, [command.groupId, actorId, ids])
             : await tx.query<{ id: string; name: string; mime: AttachmentType; size: number }>(`
                 SELECT id, name, mime, size FROM splitdvide_private.attachments
-                WHERE group_id = $1 AND uploaded_by = $2 AND id = ANY($3::text[])
-                  AND (entry_id IS NULL OR entry_id = $4)
+                WHERE group_id = $1 AND id = ANY($3::text[])
+                  AND (entry_id = $4 OR (entry_id IS NULL AND uploaded_by = $2))
               `, [command.groupId, actorId, ids, entryId]);
           const byId = new Map(rows.map(row => [row.id, row]));
           if (ids.length !== rows.length || command.attachments.some(item => !byId.has(item.id))) {
@@ -416,13 +423,17 @@ export function createSharedStore(db: Database): SharedStore {
               )
             `, [group.id, command.memberId]);
           } else if (command.type === 'reviseExpense' || command.type === 'voidExpense' ||
-              command.type === 'voidPayment' || command.type === 'setGuestPaid') {
-            const entry = group.entries.find(candidate => candidate.id === command.id);
+              command.type === 'voidPayment' || command.type === 'setGuestPaid' ||
+              (command.type === 'setExpenseSharePaid' && !command.paid)) {
+            const entryId = command.type === 'setExpenseSharePaid'
+              ? repaymentToUndo(expenseRepayments(before.groups[0], command.id), command)?.id
+              : command.id;
+            const entry = group.entries.find(candidate => candidate.id === entryId);
             if (!entry) throw new LedgerError('invalid');
             const [updated] = await tx.query<{ id: string }>(`
               UPDATE splitdvide_private.entries SET revision = $3, entry = $4::text::jsonb
               WHERE group_id = $1 AND id = $2 RETURNING id
-            `, [group.id, command.id, group.revision, JSON.stringify(entry)]);
+            `, [group.id, entry.id, group.revision, JSON.stringify(entry)]);
             if (!updated) throw new LedgerError('invalid');
           } else if (command.type !== 'addMember' && command.type !== 'addPeople' &&
               (command.type !== 'updateGroup' || command.rounding !== undefined)) {

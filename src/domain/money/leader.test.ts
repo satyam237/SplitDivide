@@ -112,7 +112,7 @@ describe('settle through the group creator', () => {
     group = bill(group, rahul, 80000, [0, 0, 80000, 0]);
     expect(paymentLimit(group, leader, rahul)).toBe(5000);
     expect(paymentLimit(group, priya, leader)).toBe(5000);
-    group = write(group, { type: 'reviseExpense', groupId: group.id, revision: group.revision, id: group.entries[0].id,
+    group = write({ ...group, viewerId: rahul }, { type: 'reviseExpense', groupId: group.id, revision: group.revision, id: group.entries[0].id,
       version: 1, category: 'Food', description: 'Correction', date: '2026-01-01', amount: 10001, payerId: rahul,
       method: 'exact', shares: [{ memberId: priya, amount: 10001 }] });
     expect(paymentLimit(group, rahul, leader)).toBe(64999);

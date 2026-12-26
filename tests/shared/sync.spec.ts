@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
-import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
+import { expect, test as base, type Page, type WebSocketRoute } from '@playwright/test';
 import type { Account } from '../../src/contracts/shared';
 import { accountTopic, ledgerHint } from '../../src/contracts/sync';
 import { createSharedStore, type Connection } from '../../src/server/store/store';
@@ -45,7 +45,7 @@ async function exerciseGroupPeople(owner: Page, guest: Page, outsider: Page, gro
   await create.getByLabel('Group name').fill('Next trip');
   await create.getByRole('checkbox', { name: /Rahul/ }).check();
   await create.getByLabel('Search friends and directory').fill('@owner.test');
-  await create.getByRole('checkbox', { name: /owner.test.*Directory/ }).check();
+  await create.getByRole('checkbox', { name: /Directory.*owner\.test/ }).check();
   await expect(create.getByRole('button', { name: 'Deselect Rahul' })).toBeVisible();
   await create.getByRole('button', { name: 'Create group' }).click();
   await expect(outsider.getByRole('heading', { name: 'Next trip' })).toBeVisible();
@@ -105,8 +105,25 @@ async function exerciseGroupPeople(owner: Page, guest: Page, outsider: Page, gro
   await expect(owner.getByRole('heading', { name: 'Group unavailable' })).toBeVisible();
 }
 
-test('private hints converge across devices and accounts; stale, rejected and disconnected reads are safe', async ({ browser, baseURL, request }) => {
-  test.setTimeout(90_000);
+
+type SharedApp = {
+  pages: Page[];
+  signIn: (page: Page, email: keyof typeof people, path?: string) => Promise<void>;
+  channels: Map<WebSocketRoute, { topic: string; join: string; device: number }>;
+  tokens: Map<string, Account>;
+  social: ReturnType<typeof createSocialHandler>;
+  packets: string[];
+  reads: number[];
+  delivered: number[];
+  faults: {
+    disconnected?: boolean;
+    dropPaymentResponse?: boolean;
+    failOutsiderRefresh?: boolean;
+    delayedRead?: { arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> };
+  };
+};
+
+const test = base.extend<{ app: SharedApp }>({ app: async ({ browser, baseURL }, runTest) => {
   const db = await PGlite.create();
   const contexts = await Promise.all(Array.from({ length: 4 }, () => browser.newContext({ baseURL })));
   try {
@@ -133,10 +150,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
     const channels = new Map<WebSocketRoute, { topic: string; join: string; device: number }>();
     const reads = [0, 0, 0, 0];
     const delivered = [0, 0, 0, 0];
-    let disconnected = false;
-    let dropPaymentResponse = false;
-    let failOutsiderRefresh = false;
-    let delayedRead: { arrived: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | undefined;
+    const faults: SharedApp['faults'] = {};
 
     async function fanout() {
       // The migration enqueues opaque hints from the real SQL transaction. This
@@ -175,7 +189,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
       });
       await context.routeWebSocket('wss://splitdvide.example.test/realtime/v1/websocket**', socket => {
         socket.onClose(() => { channels.delete(socket); });
-        if (device === 1 && disconnected) { socket.close({ code: 1000 }); return; }
+        if (device === 1 && faults.disconnected) { socket.close({ code: 1000 }); return; }
         socket.onMessage(message => {
           const [join, ref, topic, event, payload] = JSON.parse(message.toString());
           if (event === 'phx_join') {
@@ -197,8 +211,8 @@ test('private hints converge across devices and accounts; stale, rejected and di
         const body = incoming.postData() ?? undefined;
         if (method === 'GET' && path.endsWith('/ledger')) {
           reads[device]++;
-          if (device === 3 && failOutsiderRefresh) {
-            failOutsiderRefresh = false;
+          if (device === 3 && faults.failOutsiderRefresh) {
+            faults.failOutsiderRefresh = false;
             return route.fulfill({ status: 503, json: { code: 'unavailable' } });
           }
         }
@@ -211,14 +225,14 @@ test('private hints converge across devices and accounts; stale, rejected and di
           }
         }
         if (method === 'POST' && handler !== social) await fanout();
-        if (device === 1 && method === 'GET' && path.endsWith('/ledger') && delayedRead) {
-          const hold = delayedRead;
-          delayedRead = undefined;
+        if (device === 1 && method === 'GET' && path.endsWith('/ledger') && faults.delayedRead) {
+          const hold = faults.delayedRead;
+          faults.delayedRead = undefined;
           hold.arrived.resolve();
           await hold.release.promise;
         }
-        if (dropPaymentResponse && method === 'POST' && body?.includes('recordPayment')) {
-          dropPaymentResponse = false;
+        if (faults.dropPaymentResponse && method === 'POST' && body?.includes('recordPayment')) {
+          faults.dropPaymentResponse = false;
           return route.abort('failed');
         }
         await route.fulfill({ status: result.status, headers: Object.fromEntries(result.headers), body: await result.text() }).catch(() => {});
@@ -233,9 +247,20 @@ test('private hints converge across devices and accounts; stale, rejected and di
       await page.getByRole('button', { name: 'Send code' }).click();
       await page.getByLabel('One-time code').fill('123456');
       await page.getByRole('button', { name: 'Verify code' }).click();
-      await expect(page.getByRole('heading', { name: /Hi,/ })).toBeVisible();
+      if (path === '/') await expect(page.getByRole('heading', { name: /Hi,/ })).toBeVisible();
     }
 
+    await runTest({ pages, signIn, channels, tokens, social, packets, reads, delivered, faults });
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    await db.close();
+  }
+} });
+
+test('private hints converge across devices and accounts; stale, rejected and disconnected reads are safe',
+  async ({ app, baseURL, request }) => {
+    test.setTimeout(90_000);
+    const { pages, signIn, channels, tokens, social, packets, reads, delivered, faults } = app;
     // Exercise Next's actual route in addition to the injected integration handler.
     const denied = await request.get('/api/shared/ledger');
     expect(denied.status()).toBe(401);
@@ -292,7 +317,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
     await device.getByRole('link', { name: /Goa live/ }).click();
     await guest.getByRole('link', { name: /Goa live/ }).click();
     const hold = { arrived: deferred(), release: deferred() };
-    delayedRead = hold;
+    faults.delayedRead = hold;
     await device.evaluate(() => window.dispatchEvent(new Event('focus')));
     await hold.arrived.promise;
     await owner.getByRole('button', { name: 'Add expense' }).first().click();
@@ -316,19 +341,19 @@ test('private hints converge across devices and accounts; stale, rejected and di
     await expect(guest.getByRole('button', { name: 'Switch to direct' })).toHaveCount(0);
 
     // Hold the second device offline, then recover by rejoining (no page reload).
-    disconnected = true;
+    faults.disconnected = true;
     for (const [socket, listener] of channels) if (listener.device === 1) {
       channels.delete(socket);
       socket.close({ code: 1000 });
     }
     await guest.getByRole('button', { name: 'Record payment' }).click();
     await guest.getByLabel('Amount paid (INR)').fill('200');
-    dropPaymentResponse = true;
+    faults.dropPaymentResponse = true;
     await guest.getByRole('dialog').getByRole('button', { name: 'Record payment' }).click();
     await expect(guest.getByRole('alert')).toContainText('Couldn’t reach shared sync');
     await guest.getByRole('dialog').getByRole('button', { name: 'Record payment' }).click();
     await expect(guest.getByRole('dialog')).toHaveCount(0);
-    disconnected = false;
+    faults.disconnected = false;
     await expect.poll(() => [...channels.values()].some(listener => listener.device === 1), { timeout: 25_000 }).toBe(true);
     await expect(device.getByText('Rahul paid You')).toHaveCount(1);
     await expect(owner.getByText('Paid ₹200 on this route')).toBeVisible();
@@ -348,7 +373,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
     const healthyReads = reads[3];
     await outsider.clock.runFor(15_200);
     expect(reads[3]).toBe(healthyReads);
-    failOutsiderRefresh = true;
+    faults.failOutsiderRefresh = true;
     await outsider.evaluate(() => window.dispatchEvent(new Event('focus')));
     await outsider.clock.runFor(100);
     await expect(outsider.getByText('Couldn’t refresh. Showing the last confirmed ledger.')).toBeVisible();
@@ -394,6 +419,7 @@ test('private hints converge across devices and accounts; stale, rejected and di
     await device.getByRole('button', { name: /contact details & privacy/ }).click();
     const settings = device.getByRole('dialog', { name: 'Account' });
     await settings.getByLabel('Username', { exact: true }).fill('owner.test');
+    await settings.getByLabel('Description (optional)', { exact: true }).fill('Chasing good food and mountain trails.');
     await settings.getByLabel('Phone number', { exact: true }).fill('+91 98765 43210');
     await settings.getByRole('switch', { name: 'Username visible to others' }).check();
     await settings.getByRole('button', { name: 'Save account' }).click();
@@ -408,6 +434,18 @@ test('private hints converge across devices and accounts; stale, rejected and di
     await Promise.all([openChat(owner, 'Rahul'), openChat(guest, 'Satyam'), openChat(device, 'Rahul')]);
     await expect(guest.getByText('@owner.test')).toBeVisible();
     await expect(guest.getByText('+91 98765 43210')).toHaveCount(0);
+    await guest.getByRole('link', { name: 'View Satyam’s profile' }).click();
+    const satyamProfile = guest.locator('.friend-profile');
+    await expect(guest.getByRole('heading', { name: 'Satyam', exact: true })).toBeVisible();
+    await expect(satyamProfile.getByText('@owner.test', { exact: true })).toBeVisible();
+    await expect(satyamProfile.getByText('Chasing good food and mountain trails.')).toBeVisible();
+    await expect(satyamProfile.getByRole('heading', { name: 'Common groups' })).toBeVisible();
+    await expect(guest.getByRole('link', { name: /Goa live/ })).toBeVisible();
+    await expect(guest.getByText('owner@example.test')).toHaveCount(0);
+    await expect(guest.getByText('+91 98765 43210')).toHaveCount(0);
+    await expect(guest.getByText('Private', { exact: true })).toHaveCount(0);
+    await guest.getByRole('link', { name: 'Back to chat' }).click();
+    await expect(guest.getByRole('log')).toBeVisible();
     const first = 'Please bring the blue folder';
     const reply = 'Already packed 🧳';
     await owner.getByLabel('Message Rahul', { exact: true }).fill(first);
@@ -440,8 +478,154 @@ test('private hints converge across devices and accounts; stale, rejected and di
     expect(await device.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('splitdvide:')))).toEqual([]);
     await test.step('shared member picker, delegated adds and friendship consent', () =>
       exerciseGroupPeople(owner, guest, outsider, groupPath));
-  } finally {
-    await Promise.all(contexts.map(context => context.close()));
-    await db.close();
+  });
+
+test('paid expense edits notify both parties, carry forward payments and allow a refund', async ({ app }) => {
+  test.setTimeout(60_000);
+  const { pages: [owner, , guest], signIn } = app;
+  await Promise.all([signIn(owner, 'owner@example.test'), signIn(guest, 'guest@example.test')]);
+  await owner.getByRole('button', { name: 'Create your first group' }).click();
+  await owner.getByLabel('Group name').fill('Expense shares');
+  await owner.getByLabel('Friends’ names').fill('Rahul');
+  await owner.getByRole('button', { name: 'Create group' }).click();
+  await owner.getByRole('link', { name: 'Members' }).click();
+  await owner.getByRole('button', { name: 'Manage invite for Rahul' }).click();
+  await owner.getByRole('button', { name: 'Create invite link' }).click();
+  await guest.goto(await owner.getByLabel('Invite link').inputValue());
+  await guest.getByRole('button', { name: 'Join group' }).click();
+  await guest.getByRole('link', { name: /Expense shares/ }).click();
+  await owner.getByRole('button', { name: 'Close' }).click();
+  await owner.getByRole('link', { name: 'Expenses' }).click();
+  await owner.getByRole('button', { name: 'Add expense' }).first().click();
+  const form = owner.getByRole('dialog', { name: 'Add expense' });
+  await form.getByLabel('Amount (INR)').fill('100');
+  await form.getByLabel('Description').fill('Taxi share');
+  await form.getByLabel('Paid by').selectOption({ label: 'Rahul' });
+  await form.getByRole('button', { name: 'Save ₹100' }).click();
+
+  for (const page of [owner, guest]) await page.getByRole('button', { name: /^Taxi share/ }).click();
+  const senderDetails = owner.getByRole('dialog');
+  const recipientDetails = guest.getByRole('dialog');
+  await expect(senderDetails.getByRole('button', { name: 'Edit expense' })).toHaveCount(0);
+  await expect(recipientDetails.getByRole('button', { name: 'Edit expense' })).toBeVisible();
+  await expect(recipientDetails.getByRole('button', { name: 'Mark paid: Satyam to You' })).toHaveCount(0);
+  await senderDetails.getByRole('button', { name: 'Mark paid: You to Rahul' }).click();
+  const undo = recipientDetails.getByRole('button', { name: 'Mark unpaid: Satyam to You' });
+  await expect(undo).toBeVisible();
+
+  async function revise(amount: string) {
+    await recipientDetails.getByRole('button', { name: 'Edit expense' }).click();
+    await guest.getByLabel('Amount (INR)').fill(amount);
+    await recipientDetails.getByRole('button', { name: 'Save changes' }).click();
+    await expect(recipientDetails).toBeHidden();
   }
+  await revise('130');
+  await expect(senderDetails.getByRole('list', { name: 'Recorded share payments' })).toContainText('₹50');
+  await expect(senderDetails.getByRole('list', { name: 'Remaining payments' })).toContainText('₹15');
+  await senderDetails.getByRole('button', { name: 'Close' }).click();
+  const senderNotice = owner.getByRole('region', { name: 'Expense updates' });
+  const recipientNotice = guest.getByRole('region', { name: 'Expense updates' });
+  await expect(senderNotice).toContainText('Rahul edited Taxi share');
+  await expect(senderNotice).toContainText('after recorded payments: ₹0 → −₹15');
+  await expect(recipientNotice).toContainText('after recorded payments: ₹0 → +₹15');
+  await owner.reload();
+  await expect(senderNotice).toBeVisible();
+  await senderNotice.getByRole('button', { name: 'View expense' }).click();
+  await recipientNotice.getByRole('button', { name: 'View expense' }).click();
+
+  await revise('80');
+  await expect(senderDetails.getByRole('list', { name: 'Remaining payments' })).toContainText('Refund due');
+  await expect(senderDetails).toContainText('You’re still owed ₹10 for this expense.');
+  await senderDetails.getByRole('button', { name: 'Close' }).click();
+  await expect(senderNotice).toContainText('after recorded payments: −₹15 → +₹10');
+  await recipientNotice.getByRole('button', { name: 'View expense' }).click();
+  const refund = recipientDetails.getByRole('button', { name: 'Mark paid: You to Satyam' });
+  await refund.click();
+  await expect(recipientDetails.getByRole('list', { name: 'Recorded share payments' })).toContainText('₹10');
+  await expect(recipientDetails).toContainText('Your share is settled.');
+  await undo.click();
+  await expect(recipientDetails.getByRole('list', { name: 'Remaining payments' })).toContainText('₹50');
+});
+
+test('a friend adds me at creation or later and I see the group and its expenses without refreshing', async ({ app }) => {
+  const { pages: [me, secondDevice, friend, outsider], signIn, channels, delivered } = app;
+  await secondDevice.setViewportSize({ width: 375, height: 812 });
+  await Promise.all([signIn(me, 'owner@example.test'), signIn(secondDevice, 'owner@example.test'),
+    signIn(outsider, 'outsider@example.test')]);
+  await me.getByRole('link', { name: 'Social', exact: true }).click();
+  await me.getByRole('link', { name: 'Friends', exact: true }).click();
+  const invitePanel = me.getByRole('region', { name: 'Invite a friend' });
+  const welcome = me.locator('.inbox-welcome');
+  await expect(invitePanel).toBeVisible();
+  await expect(welcome).toBeVisible();
+  const emptyInvite = await invitePanel.boundingBox();
+  const emptyWelcome = await welcome.boundingBox();
+  expect(emptyInvite!.y).toBeLessThan(emptyWelcome!.y);
+  await me.getByRole('button', { name: 'Create friend invite link' }).click();
+  const invite = await me.getByLabel('Friend invite link').inputValue();
+  await signIn(friend, 'guest@example.test', invite);
+  await friend.getByRole('button', { name: 'Add friend' }).click();
+  await expect(friend.locator('.friend-row')).toContainText('Satyam');
+  const friendRowBox = await friend.locator('.friend-row').boundingBox();
+  const friendInviteBox = await friend.getByRole('region', { name: 'Invite a friend' }).boundingBox();
+  expect(friendRowBox!.y).toBeLessThan(friendInviteBox!.y);
+  await expect.poll(() => channels.size).toBe(4);
+
+  // Leave one device on Friends and the other on Home. Neither claims a group link.
+  await friend.locator('main').getByRole('button', { name: 'New group', exact: true }).click();
+  await friend.getByLabel('Group name').fill('Beach weekend');
+  await friend.getByRole('checkbox', { name: /Satyam/ }).check();
+  await friend.getByLabel('Friends’ names').fill('Priya');
+  await friend.getByRole('button', { name: 'Create group' }).click();
+  await expect(friend.getByRole('heading', { name: 'Beach weekend' })).toBeVisible();
+  await expect(me.getByRole('status').filter({ hasText: 'Beach weekend' })).toBeVisible();
+  await expect(secondDevice.getByRole('link', { name: /Beach weekend/ })).toBeVisible();
+  await expect(me.locator('.friend-row')).toContainText('Beach weekend');
+  expect(delivered).toEqual([1, 1, 1, 0]);
+  await expect(outsider.getByText('Beach weekend')).toHaveCount(0);
+  await expect(secondDevice.getByRole('link', { name: 'Open group' })).toBeInViewport();
+  await secondDevice.getByRole('button', { name: 'Dismiss group notice' }).click();
+  await expect(secondDevice.getByRole('link', { name: 'Open group' })).toHaveCount(0);
+  await me.getByRole('link', { name: 'Open group' }).click();
+  await expect(me.getByRole('heading', { name: 'Beach weekend' })).toBeVisible();
+  await me.getByRole('link', { name: 'Members' }).click();
+  for (const name of ['Satyam (you)', 'Priya']) {
+    await expect(me.getByText(name, { exact: true })).toBeVisible();
+  }
+  await expect(me.getByText(/^Rahul/).first()).toBeVisible();
+  await expect(me.getByRole('button', { name: 'Add member' })).toHaveCount(0);
+  await me.getByRole('link', { name: 'Expenses' }).click();
+  await friend.getByRole('button', { name: 'Add expense' }).first().click();
+  await friend.getByLabel('Amount (INR)').fill('900');
+  await friend.getByLabel('Description').fill('Shared cab');
+  await friend.getByRole('button', { name: 'Save ₹900' }).click();
+  await expect(me.getByText('Shared cab')).toBeVisible();
+  await me.getByRole('link', { name: 'Balances' }).click();
+  await expect(me.getByText('₹300', { exact: true }).first()).toBeVisible();
+
+  // Adding a friend later must also send a hint and include earlier history.
+  await friend.getByRole('link', { name: 'Social', exact: true }).click();
+  await friend.getByRole('button', { name: 'New group', exact: true }).click();
+  await friend.getByLabel('Group name').fill('Dinner');
+  await friend.getByLabel('Friends’ names').fill('Priya');
+  await friend.getByRole('button', { name: 'Create group' }).click();
+  await expect(friend.getByRole('heading', { name: 'Dinner' })).toBeVisible();
+  await friend.getByRole('button', { name: 'Add expense' }).first().click();
+  await friend.getByLabel('Amount (INR)').fill('400');
+  await friend.getByLabel('Description').fill('Starters');
+  await friend.getByRole('button', { name: 'Save ₹400' }).click();
+  await expect(friend.getByText('Starters')).toBeVisible();
+  await expect(secondDevice.getByText('Dinner')).toHaveCount(0);
+  const before = delivered[0];
+  await friend.getByRole('link', { name: 'Members' }).click();
+  await friend.getByRole('button', { name: 'Add member' }).click();
+  const addFriend = friend.getByRole('dialog', { name: 'Add member' });
+  await addFriend.getByRole('checkbox', { name: /Satyam/ }).check();
+  await addFriend.getByRole('button', { name: 'Add member' }).click();
+  await expect(me.getByRole('status').filter({ hasText: 'Dinner' })).toBeVisible();
+  expect(delivered[0]).toBe(before + 1);
+  expect(delivered[3]).toBe(0);
+  await me.getByRole('link', { name: 'Open group' }).click();
+  await expect(me.getByText('Starters')).toBeVisible();
+  await expect(me.getByText(/3 members · ₹400 spent/)).toBeVisible();
 });

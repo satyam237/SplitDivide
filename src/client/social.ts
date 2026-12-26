@@ -56,8 +56,8 @@ export async function updateAccountProfile(input: AccountProfileInput): Promise<
 }
 
 export function friendProfile(state: SocialState | null, key: string): PublicProfile {
-  if (!state) return emptyPublicProfile();
-  return state.directory[personKey(key)] ?? emptyPublicProfile();
+  const profile = state?.directory[personKey(key)];
+  return profile ? toPublicProfile(profile) : emptyPublicProfile();
 }
 
 export function selfPublicProfile(state: SocialState | null): PublicProfile | null {

@@ -1,8 +1,6 @@
 import type { Group } from '../contracts/ledger';
 import type { SocialPeer } from '../contracts/messaging';
-import {
-  profileFields, type ProfileField, type PublicProfile,
-} from '../contracts/social';
+import type { PublicProfile } from '../contracts/social';
 
 export function personKey(name: string): string {
   return name.normalize('NFKC').replace(/\s+/gu, ' ').trim().toLowerCase();
@@ -56,34 +54,4 @@ export function listSharedFriends(groups: Group[], peers: SocialPeer[]): Profile
     }
   }
   return friends.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.key.localeCompare(b.key));
-}
-
-export type ProfileRow = {
-  field: ProfileField;
-  label: string;
-  value: string;
-  provided: boolean;
-  visible: boolean;
-};
-
-const labels: Record<ProfileField, string> = {
-  name: 'Name', username: 'Username', email: 'Email', phone: 'Phone',
-};
-
-/**
- * Profile rows for display. The value for a hidden or missing field is blanked
- * here so a rendering bug cannot leak data the person chose to keep private.
- */
-export function profileRows(name: string, profile: PublicProfile): ProfileRow[] {
-  const values: Record<ProfileField, string> = {
-    name, username: profile.username, email: profile.email, phone: profile.phone,
-  };
-  return profileFields.map(field => {
-    const raw = values[field].trim();
-    const provided = field === 'name'
-      ? raw.length > 0
-      : (profile.provided[field] || raw.length > 0);
-    const visible = raw.length > 0 && profile.visibility[field] === 'public';
-    return { field, label: labels[field], value: visible ? raw : '', provided, visible };
-  });
 }

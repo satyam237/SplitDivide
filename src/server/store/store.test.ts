@@ -318,6 +318,125 @@ describe('shared Postgres ledger', () => {
     }
   });
 
+  it('lets the designated payer edit, including receipts uploaded by the creator', async () => {
+    const created = await startGoa();
+    await store.claim(guest, (await store.issue(owner, target(created, 1))).token);
+    let group = await groupFor(owner);
+    const previous = bill(group, 12_000, group.members[1].id).command;
+    if (previous.type !== 'addExpense') throw new Error('Expected an expense command.');
+    const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+    const attachment = await store.putAttachment(owner, group.id, { name: 'bill.png', mime: 'image/png', bytes: png });
+    group = (await store.write(owner, request({ ...previous, attachments: [attachment] }))).groups[0];
+    const expense = group.entries[0];
+    const edit: Command = { ...previous, type: 'reviseExpense', id: expense.id, version: expense.version,
+      revision: group.revision, description: 'Corrected hotel', attachments: [attachment] };
+
+    await expect(store.write(owner, request(edit))).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(store.write(guest, request({ type: 'voidExpense', groupId: group.id, revision: group.revision,
+      id: expense.id, version: expense.version, reason: 'Wrong' }))).rejects.toMatchObject({ code: 'forbidden' });
+    const revised = await store.write(guest, request(edit));
+    expect(revised.groups[0].entries[0]).toMatchObject({ description: 'Corrected hotel', creatorId: created.viewerId,
+      attachments: [attachment], history: [{ action: 'created' }, { action: 'revised', actorId: group.members[1].id }] });
+  });
+
+  it('records and reverses individual shares atomically with balances and party-only permissions', async () => {
+    const created = await startGoa();
+    const [ownerId, guestId, otherId] = created.members.map(m => m.id);
+    await store.claim(guest, (await store.issue(owner, target(created, 1))).token);
+    await store.claim(outsider, (await store.issue(owner, target(created, 2))).token);
+    let group = await groupFor(owner);
+    const add = bill(group, 12_000, guestId).command;
+    if (add.type !== 'addExpense') throw new Error('Expected an expense command.');
+    group = (await store.write(owner, request(add))).groups[0];
+    const expense = group.entries[0];
+    const status = (paid: boolean, from = ownerId, to = guestId): Command => ({ type: 'setExpenseSharePaid',
+      groupId: group.id, revision: group.revision, id: expense.id, version: expense.version, from, to, paid });
+    await expect(store.write(guest, request(status(true)))).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(store.write(outsider, request(status(true)))).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(store.write(owner, request(status(true, ownerId, otherId)))).rejects.toMatchObject({ code: 'invalid' });
+
+    const pay = request(status(true));
+    const paid = await store.write(owner, pay);
+    expect(await store.write(owner, pay)).toEqual(paid);
+    group = await groupFor(guest);
+    const linked = group.entries[0];
+    expect(linked).toMatchObject({ kind: 'payment', forExpenseId: expense.id, from: ownerId, to: guestId, amount: 4_000 });
+    expect(positions(group).map(m => m.net)).toEqual([0, 4_000, -4_000]);
+    expect(spending(group)).toBe(12_000);
+    await expect(store.write(owner, request(status(true)))).rejects.toMatchObject({ code: 'invalid' });
+    await expect(store.write(outsider, request(status(false)))).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(store.write(owner, request({ type: 'voidPayment', groupId: group.id, revision: group.revision,
+      id: linked.id, version: linked.version, reason: 'Wrong' }))).rejects.toMatchObject({ code: 'invalid' });
+    await expect(store.write(owner, request({ type: 'voidExpense', groupId: group.id, revision: group.revision,
+      id: expense.id, version: expense.version, reason: 'Wrong' }))).rejects.toMatchObject({ code: 'invalid' });
+
+    group = (await store.write(outsider, request(status(true, otherId)))).groups[0];
+    expect(positions(group).map(m => m.net)).toEqual([0, 0, 0]);
+    const undo = request(status(false));
+    const reopened = await store.write(guest, undo);
+    expect(await store.write(guest, undo)).toEqual(reopened);
+    expect(reopened.groups[0].entries.find(e => e.id === linked.id)).toMatchObject({ voided: { by: guestId } });
+    expect(positions(await groupFor(owner)).map(m => m.net)).toEqual([-4_000, 4_000, 0]);
+    await expect(store.write(owner, request(status(true)))).rejects.toMatchObject({ code: 'conflict' });
+    group = await groupFor(owner);
+    group = (await store.write(owner, request(status(true)))).groups[0];
+    group = (await store.write(owner, request(status(false)))).groups[0];
+    expect(positions(group).map(m => m.net)).toEqual([-4_000, 4_000, 0]);
+  });
+
+  it('carries original payments through signed edits and records all affected members’ notices', async () => {
+    const created = await startGoa();
+    const [ownerId, guestId, otherId] = created.members.map(m => m.id);
+    await store.claim(guest, (await store.issue(owner, target(created, 1))).token);
+    await store.claim(outsider, (await store.issue(owner, target(created, 2))).token);
+    let group = await groupFor(owner);
+    const add = bill(group, 12_000, guestId).command;
+    if (add.type !== 'addExpense') throw new Error('Expected expense command.');
+    group = (await store.write(owner, request(add))).groups[0];
+    const expenseId = group.entries[0].id;
+    const version = () => group.entries.find(entry => entry.id === expenseId)!.version;
+    const pay = (from: string, to: string, paid = true, paymentId?: string): WriteRequest => request({
+      type: 'setExpenseSharePaid', paid, paymentId, from, to, id: expenseId,
+      version: version(), groupId: group.id, revision: group.revision,
+    });
+    const edit = (amount: number): WriteRequest => request({ ...add, type: 'reviseExpense', id: expenseId,
+      version: version(), revision: group.revision, amount });
+
+    group = (await store.write(owner, pay(ownerId, guestId))).groups[0];
+    const original = group.entries[0];
+    group = (await store.write(guest, edit(15_000))).groups[0];
+    const revised = group.entries.find(entry => entry.id === expenseId);
+    expect(revised?.kind === 'expense' && revised.history?.at(-1)?.paymentAdjustments).toEqual([
+      { memberId: ownerId, before: 0, after: -1_000 },
+      { memberId: guestId, before: 4_000, after: 6_000 },
+      { memberId: otherId, before: -4_000, after: -5_000 },
+    ]);
+    group = (await store.write(owner, pay(ownerId, guestId))).groups[0];
+    const topUp = group.entries[0];
+    expect(topUp).toMatchObject({ kind: 'payment', amount: 1_000, forExpenseId: expenseId });
+    expect(group.entries.find(entry => entry.id === original.id)).toEqual(original);
+
+    group = (await store.write(guest, edit(9_000))).groups[0];
+    expect(positions(group).map(member => member.net)).toEqual([2_000, 1_000, -3_000]);
+    const latest = (await groupFor(outsider)).entries.find(entry => entry.id === expenseId);
+    expect(latest?.kind === 'expense' && latest.history?.at(-1)?.paymentAdjustments).toEqual([
+      { memberId: ownerId, before: 0, after: 2_000 },
+      { memberId: guestId, before: 5_000, after: 1_000 },
+      { memberId: otherId, before: -5_000, after: -3_000 },
+    ]);
+    await expect(store.write(outsider, pay(otherId, ownerId))).rejects.toMatchObject({ code: 'invalid' });
+    group = (await store.write(guest, pay(guestId, ownerId))).groups[0];
+    expect(group.entries[0]).toMatchObject({ kind: 'payment', amount: 2_000, from: guestId, to: ownerId });
+    expect(positions(group).map(member => member.net)).toEqual([0, 3_000, -3_000]);
+
+    await expect(store.write(guest, pay(ownerId, guestId, false))).rejects.toMatchObject({ code: 'invalid' });
+    await expect(store.write(outsider, pay(ownerId, guestId, false, topUp.id))).rejects.toMatchObject({ code: 'forbidden' });
+    group = (await store.write(guest, pay(ownerId, guestId, false, topUp.id))).groups[0];
+    expect(group.entries.find(entry => entry.id === topUp.id)?.voided?.by).toBe(guestId);
+    expect(group.entries.find(entry => entry.id === original.id)).toEqual(original);
+    expect(positions(group).map(member => member.net)).toEqual([-1_000, 4_000, -3_000]);
+  });
+
   it('validates an earlier payment against the cutoff and syncs one receipt to both parties', async () => {
     const created = await startGoa();
     const [me, rahul] = created.members.map(m => m.id);

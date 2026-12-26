@@ -17,6 +17,8 @@ export type ExpenseNotice = {
   payerChanges: AmountChange[];
   shareChanges: AmountChange[];
   balanceImpact: number;
+  // Set when shares were edited after a payment; the payment itself is unchanged.
+  paidBalance?: { before: number; after: number };
 };
 
 function changed(before: Share[], after: Share[]): AmountChange[] {
@@ -58,6 +60,7 @@ export function expenseNotices(groups: Group[]): ExpenseNotice[] {
           before.payerId, revision.payerId,
           ...shareChanges.map(part => part.memberId),
           ...payerChanges.map(part => part.memberId),
+          ...(revision.paymentAdjustments ?? []).map(part => part.memberId),
         ]);
         if (!affected.has(group.viewerId)) continue;
         const balanceImpact = change(expenseAtRevision(expense, revision), group.viewerId) -
@@ -66,6 +69,10 @@ export function expenseNotices(groups: Group[]): ExpenseNotice[] {
           group, expense, revision, actorId: revision.actorId, at: revision.at, version: revision.version,
           before, amountBefore: before.amount, amountAfter: revision.amount,
           payerChanges, shareChanges, balanceImpact,
+          ...(() => {
+            const part = revision.paymentAdjustments?.find(item => item.memberId === group.viewerId);
+            return part ? { paidBalance: { before: part.before, after: part.after } } : {};
+          })(),
         });
       }
     }

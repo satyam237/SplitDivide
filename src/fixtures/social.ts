@@ -8,17 +8,17 @@ import type { PublicProfile } from '../contracts/social';
  */
 export const seedDirectory: Record<string, PublicProfile> = {
   rahul: {
-    username: 'rahul_s', email: '', phone: '+91 90000 00001',
+    username: 'rahul_s', description: 'Always planning the next road trip.', email: '', phone: '+91 90000 00001',
     visibility: { name: 'public', username: 'public', email: 'private', phone: 'public' },
     provided: { username: true, email: true, phone: true },
   },
   priya: {
-    username: 'priya.m', email: 'priya@example.test', phone: '',
+    username: 'priya.m', description: 'Coffee, films and long walks.', email: 'priya@example.test', phone: '',
     visibility: { name: 'public', username: 'public', email: 'public', phone: 'private' },
     provided: { username: true, email: true, phone: false },
   },
   nisha: {
-    username: '', email: 'nisha@example.test', phone: '',
+    username: '', description: '', email: 'nisha@example.test', phone: '',
     visibility: { name: 'public', username: 'private', email: 'public', phone: 'private' },
     provided: { username: true, email: true, phone: false },
   },

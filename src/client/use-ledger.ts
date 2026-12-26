@@ -5,7 +5,7 @@ import { previewClient, storageKey } from './preview';
 import { cacheLedger, queueWrite, readCachedLedger, readQueue, replaceQueue } from './offline';
 import { SyncError, type SharedClient } from './shared';
 import { useSharedSync } from './use-shared-sync';
-import type { Command, Save, WriteRequest } from '../contracts/ledger';
+import type { Command, Ledger, Save, WriteRequest } from '../contracts/ledger';
 
 function intent(command: Command) {
   // A lost response may coincide with a live revision bump. Retry the original
@@ -32,6 +32,13 @@ export function useLedger(onCreated: (groupId: string) => void, shared?: SharedC
       const ledger = await shared.read(signal);
       if (!signal.aborted) {
         setOffline(false);
+        // Refresh an open Friends view with the new common groups, rather than
+        // waiting for its periodic directory refresh. Bills alone need no lookup.
+        const previous = cache.getQueryData<Ledger>(queryKey);
+        if (previous && (previous.groups.length !== ledger.groups.length ||
+            ledger.groups.some((group, i) => group.id !== previous.groups[i].id))) {
+          void cache.invalidateQueries({ queryKey: ['shared-social', shared.accountId] });
+        }
         void cacheLedger(shared.accountId, ledger);
       }
       return ledger;

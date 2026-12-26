@@ -52,11 +52,31 @@ describe('account profile and visibility', () => {
     expect(state.directory.rahul).toMatchObject({ username: 'rahul_s', phone: '+91 90000 00001' });
     expect(state.directory.rahul.visibility.email).toBe('private');
     expect(state.directory.rahul.email).toBe('');
+    expect(friendProfile(state, 'rahul')).toMatchObject({
+      username: 'rahul_s', description: 'Always planning the next road trip.', email: '', phone: '',
+    });
     expect(friendProfile(state, 'unknown person')).toEqual({
       username: '', email: '', phone: '',
       visibility: { name: 'private', username: 'private', email: 'private', phone: 'private' },
       provided: { username: false, email: false, phone: false },
     });
+  });
+
+  it('saves an optional one-line description and strips contact details from public profiles', async () => {
+    const updated = await updateAccountProfile({
+      username: 'satya.m', description: '  Slow mornings and long walks.  ', email: 'private@example.test', phone: '+91 90000 00009',
+      visibility: { name: 'private', username: 'public', email: 'public', phone: 'public' },
+    });
+    expect(updated.account.description).toBe('Slow mornings and long walks.');
+    expect(selfPublicProfile(updated)).toMatchObject({
+      username: 'satya.m', description: 'Slow mornings and long walks.', email: '', phone: '',
+    });
+    expect(JSON.stringify(selfPublicProfile(updated))).not.toContain('private@example.test');
+    const empty = await updateAccountProfile({ ...updated.account, description: '' });
+    expect(empty.account.description).toBe('');
+    expect(selfPublicProfile(empty)?.description).toBeUndefined();
+    await expect(updateAccountProfile({ ...updated.account, description: 'Two\nlines' })).rejects.toThrow();
+    await expect(updateAccountProfile({ ...updated.account, description: 'x'.repeat(101) })).rejects.toThrow();
   });
 
   it('saves validated account details and their public visibility', async () => {

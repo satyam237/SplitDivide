@@ -84,7 +84,7 @@ test('rounds an equal split and validates an exact split when the payer is exclu
     await expense(page, description).click();
     const details = page.getByRole('dialog');
     await expect(details.getByText(summary, { exact: true })).toBeVisible();
-    await expect(details.getByRole('listitem')).toHaveText([...shares]);
+    await expect(details.getByRole('list', { name: 'Shares' }).getByRole('listitem')).toHaveText([...shares]);
     await details.getByRole('button', { name: 'Close' }).click();
   }
   await page.getByRole('link', { name: 'Balances', exact: true }).click();
@@ -167,7 +167,7 @@ test('allows an exact split below the bill and adds the rest to the payer', asyn
   await expect(page.getByText(/₹100 spent/)).toBeVisible();
   await expense(page, 'Family plan').click();
   const details = page.getByRole('dialog');
-  await expect(details.getByRole('listitem')).toHaveText(['Rahul ₹10', 'Priya ₹15', 'Dev ₹5', 'You ₹70']);
+  await expect(details.getByRole('list', { name: 'Shares' }).getByRole('listitem')).toHaveText(['Rahul ₹10', 'Priya ₹15', 'Dev ₹5', 'You ₹70']);
   await details.getByRole('button', { name: 'Close' }).click();
   await page.getByRole('link', { name: 'Balances', exact: true }).click();
   const balances = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Member balances' }) });
@@ -181,7 +181,7 @@ test('allows an exact split below the bill and adds the rest to the payer', asyn
   }
 });
 
-test('repeat opens an editable draft dated today and a matching bill requires Save anyway', async ({ page }) => {
+test('expense details omit repeat, and manually entering a matching bill requires Save anyway', async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-04-18T12:00:00Z'));
   await createGroup(page, 'Museum day', 'Rahul, Priya');
   const original = await startExpense(page, 'Museum coffee', '45');
@@ -190,27 +190,18 @@ test('repeat opens an editable draft dated today and a matching bill requires Sa
   await participant(original, 'Priya').uncheck();
   await submitAndClose(original, 'Save ₹45');
 
-  const repeat = async () => {
-    await expense(page, 'Museum coffee').click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Repeat expense' }).click();
-    return page.getByRole('dialog', { name: 'Add expense' });
-  };
-  const draft = await repeat();
-  await expect(draft.getByLabel('Date')).toHaveValue('2026-04-18');
-  await expect(draft.getByLabel('Amount (INR)')).toHaveValue('45');
-  await expect(draft.getByLabel('Description')).toHaveValue('Museum coffee');
-  await expect(draft.getByLabel('Paid by').locator('option:checked')).toHaveText('Rahul');
-  await expect(participant(draft, 'You')).toBeChecked();
-  await expect(participant(draft, 'Rahul')).toBeChecked();
-  await expect(participant(draft, 'Priya')).not.toBeChecked();
-  await expect(draft.getByRole('alert')).toHaveCount(0);
-  await draft.getByRole('button', { name: 'Close' }).click();
-  await expect(expense(page, 'Museum coffee')).toHaveCount(1);
-  await expect(page.getByText(/₹45 spent/)).toBeVisible();
+  await expense(page, 'Museum coffee').click();
+  const details = page.getByRole('dialog');
+  await expect(details.getByRole('button', { name: 'Repeat expense' })).toHaveCount(0);
+  await expect(details.getByRole('button', { name: 'Edit expense' })).toHaveCount(0);
+  await expect(details.getByRole('button', { name: 'Void expense' })).toBeVisible();
+  await details.getByRole('button', { name: 'Close' }).click();
 
-  const duplicate = await repeat();
+  const duplicate = await startExpense(page, '  MUSEUM COFFEE  ', '45');
+  await expect(duplicate.getByLabel('Date')).toHaveValue('2026-04-18');
   await duplicate.getByLabel('Date').fill('2026-04-17');
-  await duplicate.getByLabel('Description').fill('  MUSEUM COFFEE  ');
+  await duplicate.getByLabel('Paid by').selectOption({ label: 'Rahul' });
+  await participant(duplicate, 'Priya').uncheck();
   await expect(duplicate.getByRole('alert')).toContainText(/same name, payer, amount and date.*Museum day/);
   await duplicate.getByLabel('Amount (INR)').fill('46');
   await expect(duplicate.getByRole('alert')).toHaveCount(0);

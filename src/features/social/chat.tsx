@@ -52,12 +52,11 @@ export function FriendChat({ friendKey, friendName }: { friendKey: string; frien
   }
 
   const loading = messages === null;
-  return <section className="friend-chat" aria-labelledby={`${inputId}-title`}>
-    <div className="section-head">
-      <h2 id={`${inputId}-title`}>Messages</h2>
+  return <section className="friend-chat" aria-label={`Chat with ${friendName}`}>
+    <div className="chat-status">
       <span className="lock-pill"><Lock size={13} aria-hidden="true"/> Encrypted</span>
+      <span className="hint">Local preview only. Messages stay in this browser and won’t reach {friendName}.</span>
     </div>
-    <p className="hint">Local preview only. Messages stay in this browser and won’t reach {friendName}.</p>
     <div className="panel chat-card">
       <div className="chat-log" role="log" aria-live="polite" aria-label={`Messages with ${friendName}`}>
         {loading && <p className="chat-empty" role="status">Unlocking conversation…</p>}

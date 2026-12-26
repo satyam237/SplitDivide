@@ -8,7 +8,8 @@ const groupDescription = z.string().trim().max(300);
 // Small, locally cropped JPEGs only. No third-party image requests in a shared ledger.
 export const MAX_GROUP_PHOTO_LENGTH = 22_000;
 const groupPhoto = z.string().max(MAX_GROUP_PHOTO_LENGTH).regex(/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/]+={0,2}$/);
-export const amount = z.int().positive().max(99_999_999_999);
+export const MAX_AMOUNT = 99_999_999_999;
+export const amount = z.int().positive().max(MAX_AMOUNT);
 export const themes = ['trip', 'home', 'food', 'other'] as const;
 export const categories = ['Food', 'Travel', 'Stay', 'Groceries', 'Bills', 'Other'] as const;
 export const currencies = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD'] as const;
@@ -74,6 +75,8 @@ const voidedInfo = z.object({ at: z.iso.datetime(), by: id, reason });
 const revision = expenseFields.extend({
   date: z.iso.date(), version: z.int().positive(), action: z.enum(['created', 'revised', 'voided']),
   actorId: id, at: z.iso.datetime(), reason: reason.optional(),
+  // Recorded at edit time so notices still describe the edit after later payments.
+  paymentAdjustments: z.array(z.object({ memberId: id, before: z.int(), after: z.int() })).max(50).optional(),
 });
 const entry = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('expense'), ...expenseFields.shape,
@@ -81,6 +84,8 @@ const entry = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('payment'), ...paymentFields.shape, voided: voidedInfo.nullish(),
     // An explicit cutoff also orders a late payment between same-day expenses.
     beforeExpenseId: id.optional(),
+    // A repayment recorded against an individual expense, not a group settlement.
+    forExpenseId: id.optional(),
     // Derived at commit, never taken from a payment request.
     settlementId: id.optional() }),
 ]);
@@ -128,6 +133,8 @@ export const commandSchema = z.discriminatedUnion('type', [
   targeted.extend({ type: z.literal('voidExpense'), id, version: z.int().positive(), reason }),
   targeted.extend({ type: z.literal('voidPayment'), id, version: z.int().positive(), reason }),
   targeted.extend({ type: z.literal('setGuestPaid'), id, version: z.int().positive(), guestId: id, paid: z.boolean() }),
+  targeted.extend({ type: z.literal('setExpenseSharePaid'), id, version: z.int().positive(),
+    from: id, to: id, paid: z.boolean(), paymentId: id.optional() }).refine(c => !c.paid || !c.paymentId),
   targeted.extend({ type: z.literal('recordPayment'), ...paymentFields.shape }),
   targeted.extend({ type: z.literal('recordEarlierPayment'), ...paymentFields.shape, beforeExpenseId: id, date: z.iso.date() }),
   targeted.extend({ type: z.literal('setSettlementRoute'), mode: settlementMode }),

@@ -3,9 +3,6 @@ import { z } from 'zod';
 export const visibilitySchema = z.enum(['public', 'private']);
 export type Visibility = z.infer<typeof visibilitySchema>;
 
-export const profileFields = ['name', 'username', 'email', 'phone'] as const;
-export type ProfileField = (typeof profileFields)[number];
-
 export const profileVisibilitySchema = z.object({
   name: visibilitySchema,
   username: visibilitySchema,
@@ -36,11 +33,12 @@ const emailField = z.string().trim().max(254)
 const phoneField = z.string().trim().max(24)
   .refine(validPhone, 'Use 7–15 digits, with an optional + prefix.');
 
-/**
- * Fields another person is allowed to see. Private values are never sent to
- * friends; `provided` only reveals that a field exists so the UI can say
- * "Private" instead of "Not set" without exposing the value.
- */
+export const descriptionLimit = 100;
+const description = z.string().trim().max(descriptionLimit).regex(/^[^\r\n\u2028\u2029]*$/u)
+  .refine(value => !value.includes('\0') && !/[\uD800-\uDFFF]/u.test(value)).optional();
+
+// Keep the legacy directory shape readable by older clients. Contact details
+// are account-only, including whether they have been provided.
 export const profileProvidedSchema = z.object({
   username: z.boolean(),
   email: z.boolean(),
@@ -49,6 +47,7 @@ export const profileProvidedSchema = z.object({
 export type ProfileProvided = z.infer<typeof profileProvidedSchema>;
 
 export const publicProfileSchema = z.object({
+  description,
   username: z.string().max(30),
   email: z.string().max(254),
   phone: z.string().max(24),
@@ -58,6 +57,7 @@ export const publicProfileSchema = z.object({
 export type PublicProfile = z.infer<typeof publicProfileSchema>;
 
 export const accountProfileSchema = z.object({
+  description,
   username: usernameField,
   email: emailField,
   phone: phoneField,
@@ -83,18 +83,17 @@ export function emptyPublicProfile(): PublicProfile {
   };
 }
 
-export function toPublicProfile(account: AccountProfile): PublicProfile {
-  return {
-    username: account.username,
-    email: account.email,
-    phone: account.phone,
-    visibility: account.visibility,
-    provided: {
-      username: account.username.trim().length > 0,
-      email: account.email.trim().length > 0,
-      phone: account.phone.trim().length > 0,
-    },
-  };
+export function visibleUsername(profile: { username: string; visibility: Pick<ProfileVisibility, 'username'> }) {
+  return profile.visibility.username === 'public' ? profile.username : '';
+}
+
+export function toPublicProfile(account: Pick<AccountProfile, 'username' | 'description' | 'visibility'>): PublicProfile {
+  const profile = emptyPublicProfile();
+  profile.username = visibleUsername(account);
+  profile.visibility.username = account.visibility.username;
+  profile.provided.username = Boolean(profile.username);
+  if (account.description) profile.description = account.description;
+  return profile;
 }
 
 /** An envelope is the only chat data persisted; plaintext never leaves memory. */

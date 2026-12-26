@@ -29,7 +29,7 @@ test('records a missed payment before a later split and makes the net balance fr
   await page.getByRole('button', { name: /Lunch/ }).click();
   const details = page.getByRole('dialog');
   await expect(details.getByText('Paid before Dinner?')).toBeVisible();
-  await details.getByRole('button', { name: 'Mark paid' }).click();
+  await details.getByRole('button', { name: 'Record earlier payment before Dinner', exact: true }).click();
   const earlier = page.getByRole('dialog', { name: 'Record earlier payment' });
   await expect(earlier.getByLabel('Paid before')).toHaveValue(/.+/);
   await expect(earlier.getByLabel('Paid before').locator('option:checked')).toContainText('Dinner');

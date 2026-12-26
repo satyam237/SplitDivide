@@ -81,7 +81,7 @@ export function AcceptFriendInvite({ client, token, joined, alreadyAdded }: {
         else joined();
       } finally { setBusy(false); }
     }}>
-      <p>Add this person as your friend? You’ll be able to see their public profile and chat with them.</p>
+      <p>Add this person as your friend? You’ll be able to see each other’s public profiles, chat and add each other to groups.</p>
       <p className="hint">Only continue if you recognize who sent you this link. Each friend invite works once and expires after 7 days.</p>
     </Form> : <div className="form-body">
       {check ? <>

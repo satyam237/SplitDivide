@@ -318,7 +318,7 @@ describe('choosing real group members', () => {
 describe('shared social privacy and delivery with the restricted runtime role', () => {
   it('returns only real shared memberships and redacts private fields before returning peer data', async () => {
     const { selfId } = await directory(owner);
-    const account = { username: 'rahul.dev', email: 'secret@example.test', phone: '+91 90000 00009',
+    const account = { username: 'rahul.dev', description: 'Weekend cook.', email: 'secret@example.test', phone: '+91 90000 00009',
       visibility: { ...privateVisibility(), username: 'public' as const }, setupComplete: true };
     const saved = await social(guest, { type: 'profile', account }) as Directory;
     expect(saved.account).toEqual(account);
@@ -329,7 +329,7 @@ describe('shared social privacy and delivery with the restricted runtime role', 
     expect(view.selfId).toBe(selfId);
     expect(view.peers).toHaveLength(1);
     expect(view.peers[0]).toMatchObject({ id: saved.selfId, memberships: [membership],
-      profile: { username: 'rahul.dev', email: '', phone: '' } });
+      profile: { username: 'rahul.dev', description: 'Weekend cook.', email: '', phone: '' } });
     for (const secret of [guest.id, owner.id, account.email, account.phone]) expect(JSON.stringify(view)).not.toContain(secret);
     expect((await directory(guest)).account).toEqual(account);
     expect((await directory(outsider)).peers).toEqual([]);

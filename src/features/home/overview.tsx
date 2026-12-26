@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Eye, EyeOff } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Eye, EyeOff, X } from 'lucide-react';
 import type { Currency, Group } from '../../contracts/ledger';
 import type { SocialClient } from '../../contracts/messaging';
 import { activeMembers, money, myBalance } from '../../domain/money';
@@ -40,6 +40,21 @@ export function Summary({ groups, client }: { groups: Group[]; client?: SocialCl
     </section>
     {!hidden && (client ? <SharedBalanceHighlights groups={groups} client={client}/> : <BalanceHighlights groups={groups}/>)}
   </>;
+}
+
+// The page remounts on navigation. Announce only memberships that arrived
+// while this page was open, without taking the user out of their current task.
+export function NewGroupNotice({ groups }: { groups: Group[] }) {
+  const [seen, setSeen] = useState(() => new Set(groups.map(group => group.id)));
+  const added = groups.find(group => group.ownerId !== group.viewerId && !seen.has(group.id));
+  return <div role="status">
+    {added && <div className="panel row mb-4">
+      <span className="row-content">You were added to {added.name}.</span>
+      <Link className="text-action shrink-0" href={`/?group=${added.id}`}>Open group</Link>
+      <button type="button" className="icon-button" aria-label="Dismiss group notice"
+        onClick={() => setSeen(new Set(seen).add(added.id))}><X size={18}/></button>
+    </div>}
+  </div>;
 }
 
 export function GroupList({ groups }: { groups: Group[] }) {

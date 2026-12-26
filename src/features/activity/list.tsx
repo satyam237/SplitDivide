@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Copy } from 'lucide-react';
-import type { ExpenseRevision, Group, Entry, Expense, PaymentEntry } from '../../contracts/ledger';
+import type { ExpenseRevision, Group, Entry, Expense, Payment, PaymentEntry } from '../../contracts/ledger';
 import { dateLabel } from '../../domain/dates';
-import { expenseRevisions } from '../../domain/expense';
+import { canEditExpense, expenseRevisions } from '../../domain/expense';
 import { change, expensePayers, money, roundingAdjustment } from '../../domain/money';
 import { chronologicalEntries, earlierPayments } from '../../domain/money/earlier-payments';
+import { canSetExpenseSharePaid, expensePositions, expenseRepayments, expenseTransfers, hasActiveParties,
+  nextSharePaymentAmount } from '../../domain/money/expense-payments';
 import { EntryIcon, who } from '../../ui/elements';
 import { AttachmentList } from '../expenses/attachments';
 
@@ -84,20 +85,36 @@ function describe(group: Group, before: ExpenseRevision | undefined, after: Expe
   return parts.length ? `Changed ${parts.join(', ')}` : 'No visible change';
 }
 
-export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment, recordEarlier, togglePaid, readAttachment }: {
-  group: Group; entry: Entry; repeat: (expense: Expense) => void;
+export function EntryDetail({ group, entry, edit, voidEntry, voidPayment, recordEarlier, togglePaid, toggleSharePaid, readAttachment }: {
+  group: Group; entry: Entry;
   edit?: (expense: Expense) => void; voidEntry?: (expense: Expense) => void;
   voidPayment?: (payment: PaymentEntry) => void;
   recordEarlier: (beforeExpenseId: string) => void;
   togglePaid?: (group: Group, expense: Expense, guestId: string, paid: boolean) => Promise<void>;
+  toggleSharePaid: (expense: Expense, payment: Payment & { id?: string }, paid: boolean) => Promise<void>;
   readAttachment?: (id: string) => Promise<Blob>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const revisions = entry.kind === 'expense' ? expenseRevisions(entry) : [];
   const adjustment = entry.kind === 'expense' ? roundingAdjustment(entry) : 0;
-  const manage = entry.kind === 'expense' && entry.creatorId === group.viewerId && !entry.voided;
-  const paymentManage = entry.kind === 'payment' && entry.creatorId === group.viewerId && !entry.voided;
+  const editable = entry.kind === 'expense' && canEditExpense(entry, group.viewerId);
+  const canVoid = entry.kind === 'expense' && entry.creatorId === group.viewerId && !entry.voided;
+  const paymentManage = entry.kind === 'payment' && !entry.forExpenseId && entry.creatorId === group.viewerId && !entry.voided;
+  const repayments = entry.kind === 'expense' && !entry.voided ? expenseRepayments(group, entry.id) : [];
+  const transfers = entry.kind === 'expense' ? expenseTransfers(entry, repayments) : [];
+  const remaining = entry.kind === 'expense' && repayments.length
+    ? expensePositions(entry, repayments).get(group.viewerId) : undefined;
+  const hasRemainingTransfers = transfers.some(part => part.from === group.viewerId || part.to === group.viewerId);
+  const paidExpense = entry.kind === 'payment' && entry.forExpenseId
+    ? group.entries.find(e => e.kind === 'expense' && e.id === entry.forExpenseId) : undefined;
+  const updatePaid = async (write: () => Promise<void>) => {
+    setBusy(true);
+    setError('');
+    try { await write(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save.'); }
+    finally { setBusy(false); }
+  };
   const options = entry.kind === 'expense' && !entry.voided ? earlierPayments(group) : [];
   const afterThis = options.find(option => option.after.id === entry.id);
   const beforeThis = options.find(option => option.before.id === entry.id);
@@ -116,6 +133,43 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
         Rounded total: {money(entry.amount + adjustment, group.currency)}.
         {' '}Rounding adjustment ({who(group, entry.payerId)}): {adjustment > 0 ? '+' : ''}{money(adjustment, group.currency)}.
       </p>}
+      {(transfers.length > 0 || repayments.length > 0) && <section aria-label="Share payments">
+        <h4>Share payments</h4>
+        <p className="hint">Mark a share paid after the money is sent. This updates Balances, so don’t record the same payment there again.</p>
+        {remaining !== undefined && <p role="status"><strong>{remaining < 0
+          ? `You still owe ${money(-remaining, group.currency)} for this expense.`
+          : remaining > 0 ? `You’re still owed ${money(remaining, group.currency)} for this expense.`
+          : hasRemainingTransfers ? 'Your payments and refunds net to zero.' : 'Your share is settled.'}</strong></p>}
+        {transfers.length > 0 && <ul aria-label="Remaining payments">{transfers.map(transfer => {
+          const from = who(group, transfer.from);
+          const to = who(group, transfer.to);
+          const part = nextSharePaymentAmount(transfer.amount);
+          const action = part < transfer.amount ? `Mark ${money(part, group.currency)} paid` : 'Mark paid';
+          const canPay = hasActiveParties(group, transfer) && canSetExpenseSharePaid(group.viewerId, transfer, true);
+          return <li className="line" key={`${transfer.from}:${transfer.to}`}>
+            <span className="row-content"><strong>{from} → {to}</strong><small role="status">{transfer.refund ? 'Refund due' : 'Unpaid'}</small></span>
+            <span className="guest-actions"><strong>{money(transfer.amount, group.currency)}</strong>
+              {canPay && <button type="button" className="secondary" disabled={busy}
+                aria-label={`${action}: ${from} to ${to}`} onClick={() => void updatePaid(() => toggleSharePaid(entry, transfer, true))}>
+                {action}
+              </button>}
+            </span>
+          </li>;
+        })}</ul>}
+        {repayments.length > 0 && <ul aria-label="Recorded share payments">{repayments.map((payment, index) => {
+          const from = who(group, payment.from);
+          const to = who(group, payment.to);
+          const canUndo = hasActiveParties(group, payment) && canSetExpenseSharePaid(group.viewerId, payment, false);
+          return <li className="line" key={payment.id}>
+            <span className="row-content"><strong>{from} → {to}</strong><small role="status">Paid</small></span>
+            <span className="guest-actions"><strong>{money(payment.amount, group.currency)}</strong>
+              {canUndo && <button type="button" className="secondary" disabled={busy}
+                aria-label={`Mark unpaid: ${from} to ${to}, ${money(payment.amount, group.currency)}, payment ${index + 1}`}
+                onClick={() => void updatePaid(() => toggleSharePaid(entry, payment, false))}>Mark unpaid</button>}
+            </span>
+          </li>;
+        })}</ul>}
+      </section>}
       {!!(entry.payers?.length && entry.payers.length > 1) && <ul aria-label="Payers">{entry.payers.map(part =>
         <li className="line" key={part.memberId}>{who(group, part.memberId)} paid <strong>{money(part.amount, group.currency)}</strong></li>)}</ul>}
       {!!(entry.items?.length) && <section aria-label="Receipt items"><h4>Receipt items</h4>
@@ -131,13 +185,9 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
             <span className="row-content"><strong>{person.name} <span className="tag">Not in group</span></strong>
               <small>{person.paidAt ? 'Paid back' : 'Not paid yet'} · fronted by {who(group, entry.payerId)}</small></span>
             <span className="guest-actions"><strong>{money(person.amount, group.currency)}</strong>
-              {canToggle && togglePaid && <button className="secondary" disabled={busy} onClick={async () => {
-                setBusy(true);
-                setError('');
-                try { await togglePaid(group, entry, person.id, !person.paidAt); }
-                catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save.'); }
-                finally { setBusy(false); }
-              }}>{person.paidAt ? 'Mark unpaid' : 'Mark paid'}</button>}
+              {canToggle && !entry.voided && togglePaid && <button type="button" className="secondary" disabled={busy}
+                onClick={() => void updatePaid(() => togglePaid(group, entry, person.id, !person.paidAt))}>
+                {person.paidAt ? 'Mark unpaid' : 'Mark paid'}</button>}
             </span>
           </li>;
         })}</ul>
@@ -146,7 +196,8 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
       <AttachmentList attachments={entry.attachments ?? []} read={readAttachment}/>
       {afterThis ? <div className="line">
         <span>Paid before <strong>{afterThis.before.description}</strong>?</span>
-        <button className="secondary shrink-0" type="button" aria-label={`Mark paid before ${afterThis.before.description}`} onClick={() => recordEarlier(afterThis.before.id)}>Mark paid</button>
+        <button className="secondary" type="button" aria-label={`Record earlier payment before ${afterThis.before.description}`}
+          onClick={() => recordEarlier(afterThis.before.id)}>Record earlier payment</button>
       </div> : beforeThis && <button type="button" className="secondary" onClick={() => recordEarlier(entry.id)}>
         Record payment before this expense
       </button>}
@@ -161,14 +212,15 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
           <span className="subtle">{describe(group, revisions[index - 1], revision)}</span>
         </li>)}</ol>
       </section>}
-      <div className="row-actions">
-        <button className="secondary" onClick={() => repeat(entry)}><Copy size={18}/> Repeat expense</button>
-        {manage && edit && <button className="secondary" onClick={() => edit(entry)}>Edit expense</button>}
-        {manage && voidEntry && <button className="secondary danger" onClick={() => voidEntry(entry)}>Void expense</button>}
-      </div>
+      {canVoid && repayments.length > 0 && <p className="hint">Shares marked paid must be marked unpaid before this expense can be voided.</p>}
+      {((editable && edit) || (canVoid && voidEntry)) && <div className="row-actions">
+        {editable && edit && <button className="secondary" disabled={busy} onClick={() => edit(entry)}>Edit expense</button>}
+        {canVoid && voidEntry && <button className="secondary danger" disabled={busy || repayments.length > 0} onClick={() => voidEntry(entry)}>Void expense</button>}
+      </div>}
     </> : <>
       <p>{who(group, entry.from)} paid {who(group, entry.to)} {money(entry.amount, group.currency)}.</p>
       {cutoff?.kind === 'expense' && <p className="hint">Paid before {cutoff.description} · Recorded {when(entry.createdAt)}</p>}
+      {paidExpense?.kind === 'expense' && <p className="hint">Share payment for {paidExpense.description}. Update its status from the expense details.</p>}
       {entry.settlementId && <p className="hint">Recorded through the group leader.</p>}
       {entry.voided && <p className="warning" role="status">Voided by {who(group, entry.voided.by)}: {entry.voided.reason}. It no longer affects balances.</p>}
       {paymentManage && voidPayment && <div className="row-actions">
