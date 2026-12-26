@@ -42,7 +42,16 @@ test('supports currencies, natural drafts, percentage splits, multiple payers, m
   const second = page.getByRole('dialog', { name: 'Add expense' });
   await second.getByLabel('Amount (USD)').fill('100');
   await second.getByLabel('Description').fill('Multi pay');
-  await second.getByRole('button', { name: 'Me + Rahul' }).click();
+  const split = second.getByRole('group', { name: 'Split between', exact: true });
+  await expect(split.getByRole('button')).toHaveText([
+    'Equally', 'Exact amounts', 'Percentages', 'Shares', 'No rounding', 'Round up', 'Round down',
+  ]);
+  const participantCheckbox = (name: string) => split.getByRole('checkbox', { name, exact: true });
+  for (const name of ['You', 'Rahul', 'Priya', 'Dev']) {
+    await expect(participantCheckbox(name)).toBeChecked();
+  }
+  await participantCheckbox('Priya').uncheck();
+  await participantCheckbox('Dev').uncheck();
   await second.getByRole('switch', { name: 'Split payment across multiple payers' }).check();
   await second.getByLabel('Satyam paid').fill('40');
   await second.getByLabel('Rahul paid').fill('60');
@@ -52,6 +61,10 @@ test('supports currencies, natural drafts, percentage splits, multiple payers, m
   const multi = page.getByRole('dialog');
   await expect(multi).toContainText('You and Rahul paid $100');
   await expect(multi.getByLabel('Payers')).toContainText('$60');
+  const shares = multi.getByLabel('Shares').getByRole('listitem');
+  await expect(shares).toHaveCount(2);
+  await expect(shares.filter({ hasText: 'You $50' })).toBeVisible();
+  await expect(shares.filter({ hasText: 'Rahul $50' })).toBeVisible();
   await multi.getByRole('button', { name: 'Close', exact: true }).click();
 
   await page.goto('/?view=activity');
