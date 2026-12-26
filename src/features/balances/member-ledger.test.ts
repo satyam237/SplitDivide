@@ -18,6 +18,14 @@ it('shows only the selected member’s entries and accounts for co-payers and gu
   expect(memberLedger(group, me.id).lines[0]).toMatchObject({ paid: 7500, share: 3000, oneOff: 1000, impact: 4500 });
   expect(memberLedger(group, coPayer.id).lines[0]).toMatchObject({ paid: 2500, share: 7000, oneOff: 0, impact: -4500 });
   expect(memberLedger(group, other.id).lines).toEqual([]);
+
+  group.entries = [{
+    ...bill, rounding: 'up', amount: 9950, payers: [{ memberId: me.id, amount: 7450 }, { memberId: coPayer.id, amount: 2500 }],
+  }];
+  const rounded = memberLedger(group, me.id);
+  expect(rounded.totals).toMatchObject({ paid: 7450, share: 3000, adjustment: 50 });
+  expect(rounded.lines[0]).toMatchObject({ adjustment: 50, impact: 4500, balance: 4500 });
+  expect(memberLedger(group, coPayer.id).lines[0]).toMatchObject({ adjustment: 0, impact: -4500 });
 });
 
 it('orders same-day entries by creation time and keeps voids visible without affecting balances', () => {
@@ -34,7 +42,7 @@ it('orders same-day entries by creation time and keeps voids visible without aff
   const { lines, totals } = memberLedger(group, friend.id);
   expect(lines.map(line => line.balance)).toEqual([-80000, -80000, -100000, -100000]);
   expect(lines.map(line => line.impact)).toEqual([0, 20000, 0, -100000]);
-  expect(totals).toEqual({ paid: 0, share: 100000, sent: 20000, received: 0 });
+  expect(totals).toEqual({ paid: 0, share: 100000, sent: 20000, received: 0, adjustment: 0 });
   for (const member of positions(group)) {
     expect(memberLedger(group, member.id).lines[0].balance).toBe(member.net);
   }

@@ -29,7 +29,7 @@ For example, if you owed Rahul ₹20 and a later split put him ₹120 in debt to
 
 In **Add expense → Split between → Rounding**, choose **No rounding**, **Round up** or **Round down**. The group creator can open **Group settings → Round new expenses** to set the default for everyone. Each new bill can override it. Changing the default leaves existing bills alone.
 
-Rounding uses whole units of the group currency. The first payer’s share absorbs the difference, including any leftover cents or paise. For example, on ₹100 split three ways, rounding up makes the other two shares ₹34 each and the payer’s ₹32. Rounding down makes them ₹33 each and the payer’s ₹34. If rounding up would collect more than the bill, choose another option.
+Rounding applies independently to every share, including the payer’s if they’re in the split. For example, on ₹100 split three ways, rounding up makes each share ₹34 and rounding down makes each share ₹33. The actual bill and payments stay unchanged. The difference (+₹2 or −₹1 in this example) is shown separately as an adjustment to the first payer’s balance, not to their share.
 
 ## Settle through the leader
 

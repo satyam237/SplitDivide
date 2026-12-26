@@ -3,7 +3,7 @@ import { Copy } from 'lucide-react';
 import type { ExpenseRevision, Group, Entry, Expense, PaymentEntry } from '../../contracts/ledger';
 import { dateLabel } from '../../domain/dates';
 import { expenseRevisions } from '../../domain/expense';
-import { change, expensePayers, money } from '../../domain/money';
+import { change, expensePayers, money, roundingAdjustment } from '../../domain/money';
 import { chronologicalEntries, earlierPayments } from '../../domain/money/earlier-payments';
 import { EntryIcon, who } from '../../ui/elements';
 import { AttachmentList } from '../expenses/attachments';
@@ -95,6 +95,7 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const revisions = entry.kind === 'expense' ? expenseRevisions(entry) : [];
+  const adjustment = entry.kind === 'expense' ? roundingAdjustment(entry) : 0;
   const manage = entry.kind === 'expense' && entry.creatorId === group.viewerId && !entry.voided;
   const paymentManage = entry.kind === 'payment' && entry.creatorId === group.viewerId && !entry.voided;
   const options = entry.kind === 'expense' && !entry.voided ? earlierPayments(group) : [];
@@ -111,6 +112,10 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
       <p>{paidBy(group, entry)} paid {money(entry.amount, group.currency)} · {methodLabel(entry.method)}
         {entry.rounding && entry.rounding !== 'none' && ` · Rounded ${entry.rounding}`}</p>
       <ul aria-label="Shares">{entry.shares.map(s => <li className="line" key={s.memberId}>{who(group, s.memberId)} <strong>{money(s.amount, group.currency)}</strong></li>)}</ul>
+      {adjustment !== 0 && <p className="hint">
+        Rounded total: {money(entry.amount + adjustment, group.currency)}.
+        {' '}Rounding adjustment ({who(group, entry.payerId)}): {adjustment > 0 ? '+' : ''}{money(adjustment, group.currency)}.
+      </p>}
       {!!(entry.payers?.length && entry.payers.length > 1) && <ul aria-label="Payers">{entry.payers.map(part =>
         <li className="line" key={part.memberId}>{who(group, part.memberId)} paid <strong>{money(part.amount, group.currency)}</strong></li>)}</ul>}
       {!!(entry.items?.length) && <section aria-label="Receipt items"><h4>Receipt items</h4>

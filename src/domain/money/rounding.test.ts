@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ledgerSchema, type Command, type Ledger } from '../../contracts/ledger';
 import { apply } from '../apply';
-import { positions, spending, suggestions } from './index';
+import { positions, roundingAdjustment, spending, suggestions } from './index';
 
 const ledger = apply({ profile: 'A', groups: [], personal: [] }, {
   type: 'createGroup', name: 'Trip', theme: 'trip', names: ['B', 'C'],
@@ -22,34 +22,53 @@ function post(command: Command, before: Ledger = ledger) {
 
 describe('whole-unit expense splits', () => {
   it.each([
-    ['up', 10_000, [3200, 3400, 3400]],
-    ['down', 10_000, [3400, 3300, 3300]],
-    ['down', 10_050, [3450, 3300, 3300]],
-    ['up', 9001, [2801, 3100, 3100]],
-    ['down', 8999, [3199, 2900, 2900]],
-    ['up', 9000, [3000, 3000, 3000]],
-    ['down', 1, [1, 0, 0]],
-  ] as const)('rounds %s for %i without changing spending or losing minor units', (rounding, amount, expected) => {
+    ['up', 247_875, 82_700, 225],
+    ['down', 247_875, 82_600, -75],
+    ['up', 10_000, 3400, 200],
+    ['down', 10_050, 3300, -150],
+    ['up', 9001, 3100, 299],
+    ['down', 8999, 2900, -299],
+    ['up', 9000, 3000, 0],
+    ['down', 1, 0, -1],
+    ['up', 1, 100, 299],
+  ] as const)('rounds every share %s on a %i bill', (rounding, amount, expected, adjustment) => {
     const { group, entry } = post({ ...bill, amount, rounding });
-    expect(entry.shares.map(part => part.amount)).toEqual(expected);
+    expect(entry.shares.map(part => part.amount)).toEqual([expected, expected, expected]);
+    expect(roundingAdjustment(entry)).toBe(adjustment);
     expect(spending(group)).toBe(amount);
-    expect(positions(group).reduce((sum, person) => sum + person.net, 0)).toBe(0);
-    for (const payment of suggestions(group)) expect(payment.amount % 100).toBe(0);
+    expect(positions(group).map(person => person.net)).toEqual(expected ? [2 * expected, -expected, -expected] : [0, 0, 0]);
+    expect(suggestions(group).map(payment => payment.amount)).toEqual(expected ? [expected, expected] : []);
   });
 
   it('uses the original weights rather than rounding an already rounded minor-unit allocation', () => {
     const { entry } = post({ ...bill, method: 'share', amount: 9001, rounding: 'up',
       shares: shares.map((part, i) => ({ ...part, weight: 1, amount: i === 0 ? 3001 : 3000 })) });
-    expect(entry.shares.map(part => part.amount)).toEqual([2801, 3100, 3100]);
+    expect(entry.shares.map(part => part.amount)).toEqual([3100, 3100, 3100]);
   });
 
-  it('keeps the original participants when the excluded payer covers a shortfall, and refuses over-collection', () => {
-    const others = shares.slice(1);
-    const { entry } = post({ ...bill, amount: 1001, rounding: 'down', shares: others });
-    expect(entry.shares).toEqual([{ ...others[0], amount: 500 }, { ...others[1], amount: 500 }, { memberId: payerId, amount: 1 }]);
-    expect(entry.originalSplit?.shares).toEqual(others);
-    expect(() => post({ ...bill, amount: 1001, rounding: 'up', shares: others })).toThrow(/exceed the bill/);
-    expect(() => post({ ...bill, amount: 1, rounding: 'up' })).toThrow(/exceed the bill/);
+  it.each([['down', 500, -1], ['up', 600, 199]] as const)(
+    'does not add the excluded payer as a participant when rounding %s',
+    (rounding, rounded, adjustment) => {
+      const others = shares.slice(1);
+      const { group, entry } = post({ ...bill, amount: 1001, rounding, shares: others });
+      expect(entry.shares).toEqual(others.map(part => ({ ...part, amount: rounded })));
+      expect(entry.originalSplit?.shares).toEqual(others);
+      expect(roundingAdjustment(entry)).toBe(adjustment);
+      expect(positions(group).map(person => person.net)).toEqual([2 * rounded, -rounded, -rounded]);
+    },
+  );
+
+  it('accepts rounding the largest supported bill to the next whole unit', () => {
+    const { entry } = post({ ...bill, amount: 99_999_999_999, rounding: 'up', shares: shares.slice(0, 1) });
+    expect(entry.shares[0].amount).toBe(100_000_000_000);
+    expect(roundingAdjustment(entry)).toBe(1);
+  });
+
+  it('leaves legacy rounded expense balances unchanged', () => {
+    const { group, entry } = post({ ...bill, rounding: 'up' });
+    const legacy = { ...entry, shares: entry.shares.map(part => part.memberId === payerId ? { ...part, amount: 3200 } : part) };
+    expect(roundingAdjustment(legacy)).toBe(0);
+    expect(positions({ ...group, entries: [legacy] }).map(person => person.net)).toEqual([6800, -3400, -3400]);
   });
 
   it('includes one-off people and records the final shares and rounding selection in history', () => {
@@ -61,6 +80,7 @@ describe('whole-unit expense splits', () => {
     const revised = post({ ...split, type: 'reviseExpense', id: entry.id, revision: 2, version: 2, rounding: 'up' }, paid.result);
     expect(revised.entry.guests?.[0]).toMatchObject({ amount: 3400, paidAt: null });
     expect(revised.entry.history?.map(item => item.rounding)).toEqual(['down', 'up']);
+    expect(revised.entry.history?.map(roundingAdjustment)).toEqual([-100, 200]);
     expect(positions(revised.group).map(person => person.net)).toEqual([3400, -3400, 0]);
   });
 
@@ -69,7 +89,8 @@ describe('whole-unit expense splits', () => {
     const custom = { ...bill, method: 'exact', payers, rounding: 'down',
       shares: shares.map((part, i) => ({ ...part, amount: [3000, 3050, 2950][i] })) } as const;
     const { entry } = post(custom);
-    expect(entry.shares.map(part => part.amount)).toEqual([4100, 3000, 2900]);
+    expect(entry.shares.map(part => part.amount)).toEqual([4000, 3000, 2900]);
+    expect(roundingAdjustment(entry)).toBe(-100);
     expect(entry.payers).toEqual(payers);
     expect(entry.originalSplit?.shares).toEqual(custom.shares);
     expect(() => post({ ...custom, amount: 8999 })).toThrow(/exceed the bill/);

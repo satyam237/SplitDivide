@@ -89,6 +89,9 @@ describe('shared Postgres ledger', () => {
       expect(synced.entries).toEqual([]);
       const rounded = (await store.write(guest, bill(synced, 10_000, before.viewerId))).groups[0];
       expect(positions(rounded).map(person => person.net)).toEqual([6800, -3400, -3400]);
+      expect((await groupFor(owner)).entries[0]).toMatchObject({ amount: 10_000, rounding: 'up', shares: [
+        { amount: 3400 }, { amount: 3400 }, { amount: 3400 },
+      ] });
       const next = bill(rounded, 10_000, before.viewerId).command;
       if (next.type !== 'addExpense') throw new Error('Expected expense');
       const overridden = (await store.write(guest, request({ ...next, rounding: 'none' }))).groups[0];

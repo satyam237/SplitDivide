@@ -77,7 +77,7 @@ export function GroupSettings({ group, save }: { group: Group; save: Save }) {
         <button type="button" aria-pressed={direction === 'down'} onClick={() => setDirection('down')}>Round down</button>
       </div>}
       <p className="hint">{enabled
-        ? 'Round each person’s share to whole currency units. The first payer takes the difference so the bill total stays the same.'
+        ? 'Round each person’s share independently to whole units. The bill stays unchanged; any difference is a separate adjustment to the first payer’s balance.'
         : 'Keep shares exact to two decimal places.'}</p>
     </fieldset>
     <p className="hint">This sets the default for everyone in the group. You can change it on each expense. Existing expenses won’t change.</p>

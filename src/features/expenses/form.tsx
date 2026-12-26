@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react';
 import type { AttachmentMeta } from '../../contracts/attachments';
 import { categories, type Expense, type Group, type ReceiptItem, type RoundingMode, type Save, type Share } from '../../contracts/ledger';
 import { dateLabel, localDate } from '../../domain/dates';
-import { money, currencySymbol, parseMoney, roundingOverflow, roundSplit, splitEqual, splitWeighted } from '../../domain/money';
+import { allocateRemainder, money, currencySymbol, parseMoney, roundingAdjustment, roundSplit, splitEqual, splitWeighted } from '../../domain/money';
 import { parseNaturalExpense } from '../../domain/natural';
 import { Avatar, who } from '../../ui/elements';
 import { Form } from '../../ui/form';
@@ -141,10 +141,12 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
     : payerId;
   const rounded = rounding !== 'none' && amount && included.length && remaining >= 0 &&
     (method === 'equal' || method === 'exact' || weighted.length)
-    ? roundSplit({ amount, payerId: effectivePayerId, method, shares, guests: guestShares, rounding })
+    ? roundSplit({ amount, method, guests: guestShares, rounding,
+      shares: method === 'equal' ? shares : allocateRemainder(baseTotal, shares, effectivePayerId) })
     : undefined;
-  const payerBefore = (shares.find(part => part.memberId === effectivePayerId)?.amount ?? 0) + remaining;
-  const payerAfter = rounded?.shares.find(part => part.memberId === effectivePayerId)?.amount ?? 0;
+  const adjustment = rounded && amount !== null ? roundingAdjustment({ amount, rounding, ...rounded }) : 0;
+  const roundedPayerRemainder = !included.includes(effectivePayerId)
+    ? rounded?.shares.find(part => part.memberId === effectivePayerId) : undefined;
   const duplicate = group.entries.find((e): e is Expense => e.kind === 'expense' && e.id !== editing?.id && !e.voided &&
     e.amount === amount && e.payerId === effectivePayerId && e.date === date &&
     e.description.trim().toLowerCase() === description.trim().toLowerCase());
@@ -332,7 +334,6 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
       if (guests.some(person => !parseMoney(person.amount))) throw new Error('Check the one-off amounts.');
       if (baseTotal <= 0) throw new Error('One-off shares must be below the bill.');
     }
-    if (rounded === null) throw new Error(roundingOverflow);
     if (!active.some(member => member.id === effectivePayerId)) throw new Error('Choose a payer in this group.');
     let payers: Share[] | undefined;
     if (payerMode) {
@@ -424,20 +425,14 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
             {mode === 'none' ? 'No rounding' : mode === 'up' ? 'Round up' : 'Round down'}
           </button>)}
         </div>
-        {rounding !== 'none' && <p aria-live="polite" className={rounded === null ? 'warning' : 'hint'}>
-          {rounded === null ? roundingOverflow : rounded && payerBefore !== payerAfter
-            ? `Payer’s share (${who(group, effectivePayerId)}): ${money(payerBefore, group.currency)} → ${money(payerAfter, group.currency)}. The bill total stays the same.`
-            : 'Shares round to whole units. The first payer takes the difference.'}
-        </p>}
+        {rounding !== 'none' && <div className="hint" aria-live="polite">
+          <p>Each share rounds independently, including the payer’s if they’re in the split.</p>
+          {adjustment !== 0 && amount !== null && <p>
+            Rounded total: {money(amount + adjustment, group.currency)}. Bill: {money(amount, group.currency)}.
+            {' '}Rounding adjustment ({who(group, effectivePayerId)}): {adjustment > 0 ? '+' : ''}{money(adjustment, group.currency)}.
+          </p>}
+        </div>}
       </fieldset>
-      <div className="segments quick-pairs" aria-label="Quick split shortcuts">
-        <button type="button" onClick={() => setIncluded(active.map(member => member.id))}>Everyone</button>
-        <button type="button" onClick={() => setIncluded([group.viewerId])}>Only me</button>
-        {active.filter(member => member.id !== group.viewerId).slice(0, 5).map(member =>
-          <button type="button" key={member.id} onClick={() => setIncluded([group.viewerId, member.id])}>
-            Me + {member.name}
-          </button>)}
-      </div>
       {active.map(m => {
         const selected = included.includes(m.id);
         const name = who(group, m.id);
@@ -464,7 +459,10 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
         className={`remaining ${remaining === 0 ? 'exact' : remaining > 0 ? 'under' : 'over'}`}>
         {money(Math.abs(remaining), group.currency)} {remaining < 0 ? 'over total' : 'left to split'}
       </small>}
-      {method === 'exact' && remaining > 0 && <p className="hint">The unallocated rest counts as the payer’s own share.</p>}
+      {method === 'exact' && remaining > 0 && <p className="hint">
+        The unallocated rest counts as the payer’s own share.
+        {roundedPayerRemainder && ` Rounded: ${money(roundedPayerRemainder.amount, group.currency)}.`}
+      </p>}
       {method === 'percent' && <small role="status" className={`remaining ${percentTotal === 10_000 ? 'exact' : 'under'}`}>
         {formatPercent(percentTotal)}% of 100% assigned
       </small>}

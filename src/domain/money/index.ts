@@ -82,12 +82,9 @@ export function allocateRemainder(total: number, shares: Share[], payerId: strin
     : [...shares, { memberId: payerId, amount: remainder }];
 }
 
-export const roundingOverflow = 'Rounding up would exceed the bill. Choose Round down or No rounding.';
-
-/** Round other participants to whole currency units. The primary payer keeps the
- * remainder, so the recorded bill and the amount actually paid never change. */
-export function roundSplit({ amount: total, payerId, method, shares, guests, rounding }: {
-  amount: number; payerId: string; method: Expense['method']; shares: Share[]; guests: Guest[];
+/** Round every participant's share independently, including the payer if they are in the split. */
+export function roundSplit({ amount: total, method, shares, guests, rounding }: {
+  amount: number; method: Expense['method']; shares: Share[]; guests: Guest[];
   rounding: Exclude<RoundingMode, 'none'>;
 }) {
   // Round the exact ratio once: a share of 30.003 must round up to 31 even
@@ -107,22 +104,29 @@ export function roundSplit({ amount: total, payerId, method, shares, guests, rou
     if (weights && weight !== undefined) return units(base, weight, weights);
     return units(value);
   };
-  const people = guests.map(guest => ({ ...guest, amount: rounded(guest.amount) }));
-  const available = total - people.reduce((sum, guest) => sum + guest.amount, 0);
-  const members = shares.map(part => ({
-    memberId: part.memberId, amount: part.memberId === payerId ? 0 : rounded(part.amount, part.weight),
-  }));
-  if (members.reduce((sum, part) => sum + part.amount, 0) > available) return null;
-  return { shares: allocateRemainder(available, members, payerId), guests: people };
+  return {
+    shares: shares.map(part => ({ memberId: part.memberId, amount: rounded(part.amount, part.weight) })),
+    guests: guests.map(guest => ({ ...guest, amount: rounded(guest.amount) })),
+  };
+}
+
+/** Reconcile the rounded split with the actual bill in the primary payer's balance,
+ * without changing their share or recording a payment that didn't happen.
+ * Legacy rounded splits already add up to the bill, so their adjustment is zero. */
+export function roundingAdjustment({ amount: total, rounding, shares, guests }: Pick<Expense, 'amount' | 'rounding' | 'shares' | 'guests'>) {
+  if (!rounding || rounding === 'none') return 0;
+  return shares.reduce((sum, part) => sum + part.amount, 0)
+    + (guests ?? []).reduce((sum, person) => sum + person.amount, 0) - total;
 }
 
 export function change(entry: Entry, id: string) {
   if (entry.voided) return 0;
   if (entry.kind === 'payment') return entry.from === id ? entry.amount : entry.to === id ? -entry.amount : 0;
-  const fronted = entry.payerId === id
-    ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
+  const primary = entry.payerId === id;
+  const fronted = primary ? (entry.guests ?? []).reduce((sum, person) => sum + person.amount, 0) : 0;
   const paid = expensePayers(entry).reduce((sum, part) => sum + (part.memberId === id ? part.amount : 0), 0);
-  return paid - (entry.shares.find(s => s.memberId === id)?.amount ?? 0) - fronted;
+  return paid - (entry.shares.find(s => s.memberId === id)?.amount ?? 0) - fronted
+    + (primary ? roundingAdjustment(entry) : 0);
 }
 
 export function positions(group: Group) {

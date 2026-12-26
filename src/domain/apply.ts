@@ -1,7 +1,7 @@
 import { MAX_ATTACHMENTS } from '../contracts/attachments';
 import type { Command, Entry, Expense, ExpenseAttachment, ExpenseRevision, Group, Guest, Ledger, PayerPart, PaymentEntry, PersonalEntry, ReceiptItem, Share } from '../contracts/ledger';
 import { appendRevision, expenseRevisions, expenseValues } from './expense';
-import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, roundingOverflow, roundSplit, splitEqual } from './money';
+import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, roundSplit, splitEqual } from './money';
 import { canAddMembers, memberLabels } from './membership';
 import { localDate } from './dates';
 import { earlierPayments } from './money/earlier-payments';
@@ -35,7 +35,6 @@ function resolveSplit(command: Extract<Command, { type: 'addExpense' | 'reviseEx
   let originalSplit: Expense['originalSplit'];
   if (rounding !== 'none') {
     const result = roundSplit({ ...command, shares, guests: resolved, rounding });
-    if (!result) throw new Error(roundingOverflow);
     originalSplit = { shares: command.shares, guests: guests.map(({ id, amount }) => ({ id, amount })) };
     shares = result.shares;
     resolved = result.guests;

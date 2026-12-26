@@ -37,7 +37,10 @@ const expenseInput = z.object({
   attachments: z.array(attachmentMetaSchema).max(MAX_ATTACHMENTS).nullish(),
 });
 const expenseFields = expenseInput.extend({
-  // Balances use the final shares. Only the ledger can record the pre-rounding inputs.
+  // A maximum-size bill can round up one minor unit beyond the input limit.
+  shares: z.array(expenseInput.shape.shares.element.extend({ amount: z.int().min(0).max(100_000_000_000) })).min(1).max(50),
+  guests: z.array(guest.extend({ amount: z.int().min(0).max(100_000_000_000) })).max(10).nullish(),
+  // Only the ledger can record the pre-rounding inputs.
   originalSplit: z.object({
     shares: expenseInput.shape.shares,
     guests: z.array(guest.pick({ id: true, amount: true })).max(10),

@@ -71,7 +71,9 @@ function Explanation({ group, member: { id, net }, inspect }: {
     <div>
       <h3>{id === group.viewerId ? 'Your ledger' : `${who(group, id)}’s ledger`}</h3>
       {lines.length ? <>
-        <p className={`hint ${styles.guide}`}>Balance after each entry, newest first. Paid − share + sent − received.</p>
+        <p className={`hint ${styles.guide}`}>Balance after each entry, newest first. Paid − share + sent − received
+          {lines.some(line => !line.entry.voided && line.adjustment !== 0) &&
+            ` + rounding adjustments (${signedMoney(totals.adjustment, currency)} total)`}.</p>
         <table className={styles.ledger} aria-label={`Member ledger for ${who(group, id)} in ${group.name}`}>
           <thead><tr>
             <th scope="col">Entry</th>
@@ -80,7 +82,7 @@ function Explanation({ group, member: { id, net }, inspect }: {
             <th scope="col">Change</th>
             <th scope="col">Balance</th>
           </tr></thead>
-          <tbody>{lines.map(({ entry, paid, share, oneOff, impact, balance }) => {
+          <tbody>{lines.map(({ entry, paid, share, oneOff, adjustment, impact, balance }) => {
             const expense = entry.kind === 'expense';
             const title = expense ? entry.description : entry.from === id ? 'Payment sent' : 'Payment received';
             const source = expense
@@ -97,6 +99,7 @@ function Explanation({ group, member: { id, net }, inspect }: {
                 {entry.voided && <span className="tag">Voided</span>}
                 {activeSplit && <small className={styles.compact}>Paid&nbsp;{money(paid, currency)} · Share&nbsp;{money(share, currency)}</small>}
                 {activeSplit && oneOff > 0 && <small>Share includes {money(oneOff, currency)} for one-off guests</small>}
+                {activeSplit && adjustment !== 0 && <small>Rounding adjustment: {signedMoney(adjustment, currency)}</small>}
               </th>
               <td className={styles.split}>{activeSplit ? money(paid, currency) : '—'}</td>
               <td className={styles.split}>{activeSplit ? money(share, currency) : '—'}</td>

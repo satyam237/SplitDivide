@@ -18,14 +18,15 @@ test('group rounding is a default, not a retroactive change or a mandatory split
   await page.reload();
   await button('Add expense').click();
   await expect(button('Round up')).toHaveAttribute('aria-pressed', 'true');
-  await dialog.getByLabel('Amount (INR)').fill('100');
+  await dialog.getByLabel('Amount (INR)').fill('2478.75');
   await dialog.getByLabel('Description').fill('Museum entry');
-  await expect(amounts).toHaveText(['₹32', '₹34', '₹34']);
+  await expect(amounts).toHaveText(['₹827', '₹827', '₹827']);
+  await expect(dialog.getByText('Rounded total: ₹2,481. Bill: ₹2,478.75. Rounding adjustment (You): +₹2.25.')).toBeVisible();
   await button('No rounding').click();
-  await expect(amounts).toHaveText(['₹33.34', '₹33.33', '₹33.33']);
+  await expect(amounts).toHaveText(['₹826.25', '₹826.25', '₹826.25']);
   await button('Round down').click();
-  await expect(amounts).toHaveText(['₹34', '₹33', '₹33']);
-  await button('Save ₹100').click();
+  await expect(amounts).toHaveText(['₹826', '₹826', '₹826']);
+  await button('Save ₹2,478.75').click();
   await expect(dialog).toBeHidden();
   await button('Add expense').click();
   await expect(button('Round up')).toHaveAttribute('aria-pressed', 'true');
@@ -44,19 +45,20 @@ test('group rounding is a default, not a retroactive change or a mandatory split
 
   await page.getByRole('button', { name: /^Museum entry/ }).click();
   await expect(dialog).toContainText('Rounded down');
-  await expect(dialog.getByLabel('Shares').getByRole('listitem')).toHaveText(['You ₹34', 'Rahul ₹33', 'Priya ₹33']);
+  await expect(dialog.getByLabel('Shares').getByRole('listitem')).toHaveText(['You ₹826', 'Rahul ₹826', 'Priya ₹826']);
+  await expect(dialog.getByText('Rounded total: ₹2,478. Rounding adjustment (You): -₹0.75.')).toBeVisible();
   await button('Edit expense').click();
   await expect(button('Round down')).toHaveAttribute('aria-pressed', 'true');
   await button('Round up').click();
-  await expect(amounts).toHaveText(['₹32', '₹34', '₹34']);
+  await expect(amounts).toHaveText(['₹827', '₹827', '₹827']);
   await button('Save changes').click();
   await expect(dialog).toBeHidden();
   await page.getByRole('button', { name: /^Museum entry/ }).click();
   await expect(dialog.getByLabel('Change history')).toContainText('rounding up');
-  await expect(dialog.getByLabel('Shares').getByRole('listitem')).toHaveText(['You ₹32', 'Rahul ₹34', 'Priya ₹34']);
+  await expect(dialog.getByLabel('Shares').getByRole('listitem')).toHaveText(['You ₹827', 'Rahul ₹827', 'Priya ₹827']);
 });
 
-test('rounded percentage inputs survive editing and rounding cannot collect more than the bill', async ({ page }) => {
+test('rounds a small bill up and keeps percentage inputs intact when editing', async ({ page }) => {
   await page.goto('/?group=goa');
   await page.getByRole('button', { name: 'Add expense' }).click();
   const dialog = page.getByRole('dialog');
@@ -64,19 +66,22 @@ test('rounded percentage inputs survive editing and rounding cannot collect more
   await dialog.getByLabel('Amount (INR)').fill('1');
   await dialog.getByLabel('Description').fill('Coffee split');
   await button('Round up').click();
-  await expect(dialog.getByText(/Rounding up would exceed/)).toBeVisible();
+  await expect(dialog.locator('.participant > span')).toHaveText(['₹1', '₹1', '₹1']);
   await button('Save ₹1').click();
-  await expect(dialog.getByRole('alert')).toContainText('exceed the bill');
+  await expect(dialog).toBeHidden();
 
+  await page.getByRole('button', { name: 'Add expense' }).click();
   await dialog.getByLabel('Amount (INR)').fill('100');
+  await dialog.getByLabel('Description').fill('Museum passes');
+  await button('Round up').click();
   await button('Percentages').click();
   await dialog.getByLabel('You percentage').fill('25.5');
   await dialog.getByLabel('Rahul percentage').fill('35.2');
   await dialog.getByLabel('Priya percentage').fill('39.3');
-  await expect(dialog.locator('.participant > small')).toHaveText(['₹24', '₹36', '₹40']);
+  await expect(dialog.locator('.participant > small')).toHaveText(['₹26', '₹36', '₹40']);
   await button('Save ₹100').click();
   await expect(dialog).toBeHidden();
-  await page.getByRole('button', { name: /Coffee split/ }).click();
+  await page.getByRole('button', { name: /Museum passes/ }).click();
   await button('Edit expense').click();
   await expect(dialog.getByLabel('Rahul percentage')).toHaveValue('35.2');
   await button('No rounding').click();
