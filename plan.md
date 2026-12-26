@@ -28,9 +28,9 @@ Use this exact story for design fixtures, automated tests and the first live dem
 
 ### Release boundaries
 
-**P0 — private beta.** Sign in, create a group, add or invite members, record a single-payer expense for any subset, split equally or by exact amounts, edit/void with history, view balances and suggested payments, record partial/full repayments, and see recent activity. Include repeat-last-expense and a duplicate warning. No daily entry cap.
+**P0 — private beta.** Private live updates across devices for every signed-in member are required. Sign in, create a group, add or invite members, record a single-payer expense for any subset, split equally or by exact amounts, edit/void with history, view balances and suggested payments, record partial/full repayments, and see recent activity. Include repeat-last-expense and a duplicate warning. No daily entry cap.
 
-**P1 — after the core loop works.** Percentage and share splits, multiple payers, two-person shortcuts, search and filters, CSV export, recurring drafts, opt-in reminders and installable web app support. Prioritize using beta observations, not feature count.
+**P1 — after the core loop works.** Optional settlement through the group leader (see §3), percentage and share splits, multiple payers, two-person shortcuts, search and filters, CSV export, recurring drafts, opt-in reminders and installable web app support. Prioritize using beta observations, not feature count.
 
 **P2 — separate experiments.** Receipt scanning and item assignment, natural-language drafts, UPI handoff, multi-currency trips and offline write sync. Each needs its own privacy, failure and reconciliation design. No autonomous financial entries.
 
@@ -60,12 +60,23 @@ Use four labeled bottom destinations: **Home · Groups · Activity · You**. Put
 The ledger is the source of truth. UI screens, exports and jobs must not invent alternate balance calculations.
 
 - **Amounts:** Parse decimal text into integer minor units using the group currency’s precision. ₹10.01 is 1,001 paise. Reject invalid precision, nonpositive totals, unsafe ranges, duplicate members and foreign-group IDs. Never calculate money with floating-point fractions.
-- **Splits:** The payer need not participate. Equal splits distribute leftover minor units in stable member-ID order and show the actual rounded shares before save. ₹100 ÷ 3 must yield ₹33.34, ₹33.33, ₹33.33 regardless of display order. Exact shares must sum to the total. Persist the allocation, not just the split rule; new members never change past bills.
+- **Splits:** The payer need not participate. Equal splits distribute leftover minor units in stable member-ID order and show the actual rounded shares before save. ₹100 ÷ 3 must yield ₹33.34, ₹33.33, ₹33.33 regardless of display order. Exact shares must not exceed the total; a shortfall is added to the payer's own share. Persist the allocation, not just the split rule; new members never change past bills.
 - **Balances:** For each member, **net = expenses paid − allocated shares + repayments sent − repayments received**. Positive means owed money. Negative means owes money. The sum of all positions in a group must be zero after every committed change. Repayments never count as spending.
 - **Suggestions:** Within one group, match the largest debtor to the largest creditor, transfer the smaller outstanding amount, repeat, breaking ties by member ID. This gives a predictable short list, not a guaranteed minimum. Explain that the proposed recipient may differ from the original payer. Suggestions do not alter the ledger.
 - **Payments:** Require distinct parties, a signed-in party as recorder and an amount no larger than either outstanding position. Recheck under a transaction lock. If balances changed, show a fresh proposal instead of silently changing the amount. Correct mistakes by voiding with a visible reason, not erasing history.
 - **Permissions:** Active members can read the group and add expenses. Only the expense creator can revise/void it; only the payment recorder can void that payment. Owners manage members and invitations. Keep historical member IDs intact. Prevent removal with a nonzero balance. Explain when a correction reopens a settled balance.
 - **Invitations:** Use an expiring, revocable, single-use token bound to a specific unclaimed member. Store only its hash. Require sign-in and explicit confirmation; consume and bind atomically. Never merge people by display name. Reject a second claimant or a second slot for the same account in the group.
+
+### P1 · Settle through the leader
+
+Implemented and tested locally (including simulated multi-account sync). Live hosted route validation remains a beta check.
+
+- [x] Let **only the group creator/authorized leader** switch between the default direct suggestions and **Settle through me**. Show everyone the selected route and the exact person, direction and amount of each outstanding payment. Require confirmation; no automatic transfers or synthetic payments.
+- [x] Calculate each member’s net from actual expenses, allocated shares and already-recorded payments using the same §3 formula. Each non-leader with a negative net pays its absolute value to the leader. The leader pays each non-leader with a positive net that amount. Skip zero balances. **Incoming minus outgoing must equal the leader’s own net**, including when the leader owes money or is already even. Never bill anyone twice.
+- [x] Show the leader amounts to collect, amounts to distribute, their own contribution or credit, and progress by person. Show each other member their own action. Allow partial receipts and payouts, and recompute after payments, corrections or new bills. Preserve history if the route changes. Only mark the group settled when every net is zero.
+- [ ] Treat “round off” as netting to one balance per member. Keep exact paise by default. Whole-rupee rounding would need a separate explicit remainder rule; do not silently discard or shift anyone’s share.
+- [x] Implement route-aware server validation: the direct-payment cap on the leader’s own net **does not** work for pass-through funds. Cap each transfer at the non-leader’s outstanding amount, require the chosen leader at the other end, check membership and revision, and reject duplicates, stale proposals or reversed direction. Sync the confirmed route and all payments to everyone.
+- [x] Acceptance: ₹3,000 equally shared by four. The leader paid ₹1,000, Rahul ₹0, Priya ₹1,500 and Dev ₹500. Rahul pays the leader ₹750 and Dev pays ₹250. The leader pays Priya ₹750 and retains their own ₹250 credit. Spending stays ₹3,000. Also test a zero-net leader, a debtor leader, unequal shares, odd paise, prior direct payments and partial payouts.
 
 ## 4. Fast, asynchronous and smart
 
@@ -73,7 +84,7 @@ The ledger is the source of truth. UI screens, exports and jobs must not invent 
 
 1. Validate locally, generate a unique operation ID and show a **Saving…** row immediately. Prevent repeat taps. Keep confirmed balances distinct from pending changes; don’t show a payment as settled before acknowledgement.
 2. The server verifies identity, group access and the payload, then commits the record, allocations, revision, activity event and operation result in **one transaction**. Replaying the same operation returns the original result; different content with the same ID is rejected.
-3. Replace the pending row with the canonical response and refresh affected group, Home and Activity queries. On another device, refetch on focus/reconnect and poll visible views every 15 seconds initially. Add private live notifications only if testing shows a need; notifications trigger refetch, never ledger changes.
+3. **P0: private real-time sync.** After commit, notify every linked member’s signed-in devices using Supabase private Broadcast. A notification contains no bill information; it triggers an authorized read for Home, Groups, Balances and Activity. Catch up on subscription, focus and reconnect. Use 15-second foreground polling only as a recovery fallback when live delivery or refresh fails. Target under one second from commit to visible update on healthy connections; measure rather than assume it.
 4. On timeout, keep the draft and retry with the **same** operation ID. On validation failure, restore editable fields. On an edit-version conflict, show the latest version alongside the draft. On access loss, clear private cached data. In beta, offline means draft-only, clearly labeled **Not saved**; no invisible background submissions.
 
 ### Useful automation, in order
@@ -148,6 +159,7 @@ Run these assignments concurrently after F0. Each owner writes tests beside thei
 
 - [ ] **Correctness:** Goa passes, including the lost-response retry. Test odd paise, payer outside the split, exclusions, invalid precision, exact-total mismatch, void after settlement and two simultaneous attempts to settle the same debt.
 - [ ] **Privacy:** Test unauthenticated, outsider, revoked member, reused invite and stale-session access through direct API calls, not just hidden buttons. Redact invite tokens, names, descriptions and amounts from telemetry. Verify logout clears user data.
+- [ ] **Live sync gate:** On two signed-in accounts and a second device for one account, add a bill and record a repayment. Verify balances and activity without reloading. Confirm no unrelated account receives the event or data, and a disconnected device catches up after reconnect. Measure commit-to-render latency and verify retries do not duplicate entries.
 - [ ] **Responsive quality:** Check 320, 390, 430, 768 and 1280 px widths, landscape, 200% zoom, long names, large values and open keyboards. Test real iOS Safari and Android Chrome, keyboard navigation, screen-reader announcements and reduced motion. No clipped amounts or hidden primary actions.
 - [ ] **Speed targets:** At mobile p75, aim for LCP ≤2.5 s, INP ≤200 ms and CLS ≤0.1. Show save feedback within 100 ms. Test slow networks, reconnect, session expiry and older responses arriving late. A pending response must never overwrite a newer confirmed revision.
 - [ ] **Operations:** CI passes lint, types, unit, integration, production build and end-to-end tests. Verify migration from an empty database, backup restore in staging, rollback procedure, error alerts and a way to report incorrect balances.

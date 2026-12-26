@@ -1,0 +1,41 @@
+fieldset .types {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.totals .spent {
+  background: var(--pine);
+  border-color: var(--pine);
+  color: white;
+  grid-column: 1 / -1;
+}
+
+.totals .spent small,
+.totals .spent span {
+  color: var(--tint);
+}
+
+.totals .spent strong {
+  font-size: 1.75rem;
+}
+
+.receipt {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  color: var(--pine);
+  background: var(--tint);
+}
+
+@media (min-width: 640px) {
+  section.totals {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .totals .spent {
+    grid-column: auto;
+  }
+}

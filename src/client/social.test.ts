@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { validEmail, validPhone, validUsername } from '../contracts/social';
 import {
-  friendProfile, readSocial, selfPublicProfile, socialStorageKey, updateAccountProfile,
+  friendProfile, readSocial, selfPublicProfile, socialSource, socialStorageKey, updateAccountProfile,
 } from './social';
 
 let storage: Map<string, string>;
@@ -17,6 +17,31 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('account profile and visibility', () => {
+  it('uses only the authenticated client for shared profiles, including during failures', async () => {
+    const local = await updateAccountProfile({
+      username: 'preview', phone: '', email: 'local@example.test',
+      visibility: { name: 'public', username: 'public', email: 'private', phone: 'private' },
+    });
+    const account = { ...local.account, username: 'signed.in', email: 'private@example.test' };
+    const directory = { selfId: crypto.randomUUID(), account, peers: [] };
+    const client = {
+      directory: vi.fn().mockResolvedValueOnce(directory).mockRejectedValueOnce(new Error('offline')),
+      profile: vi.fn().mockResolvedValue(directory),
+    };
+    const read = vi.spyOn(localStorage, 'getItem');
+    const write = vi.spyOn(localStorage, 'setItem');
+    const source = socialSource(client);
+    const signal = new AbortController().signal;
+    expect(await source.directory(signal)).toEqual(directory);
+    expect(client.directory).toHaveBeenCalledWith(signal);
+    expect(await source.profile(account)).toEqual(directory);
+    expect(client.profile).toHaveBeenCalledWith(account);
+    await expect(source.directory()).rejects.toThrow('offline');
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(await socialSource().directory()).toEqual(local);
+  });
+
   it('starts private with seeded public-only profile details', async () => {
     const state = await readSocial();
     expect(state.account).toEqual({

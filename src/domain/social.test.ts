@@ -2,10 +2,40 @@ import { describe, expect, it } from 'vitest';
 import type { PublicProfile } from '../contracts/social';
 import { seedDirectory } from '../fixtures/social';
 import { emptyPublicProfile } from '../contracts/social';
-import { listFriends, personKey, profileRows } from './social';
+import { listFriends, listSharedFriends, personKey, profileRows } from './social';
 import { preview } from '../fixtures/preview';
 
 describe('social helpers', () => {
+  it('keeps same-name accounts separate and follows the same account across renamed group slots', () => {
+    const groups = preview().groups;
+    const first = crypto.randomUUID();
+    const second = crypto.randomUUID();
+    const friends = listSharedFriends(groups, [
+      { id: first, memberships: [
+        { groupId: 'flat', memberId: 'flat-1' },
+        { groupId: 'goa', memberId: 'goa-1' },
+      ], profile: emptyPublicProfile() },
+      { id: second, memberships: [{ groupId: 'friends', memberId: 'friends-3' }], profile: seedDirectory.nisha },
+    ]);
+    expect(friends).toHaveLength(2);
+    expect(friends.map(friend => friend.name)).toEqual(['Nisha', 'Nisha']);
+    expect(friends.find(friend => friend.key === first)?.groups.map(group => group.id)).toEqual(['flat', 'goa']);
+    expect(friends.find(friend => friend.key === second)?.groups.map(group => group.id)).toEqual(['friends']);
+    expect(friends.find(friend => friend.key === first)?.profile).toEqual(emptyPublicProfile());
+  });
+
+  it('omits unclaimed, mismatched, departed and viewer slots without falling back to preview names', () => {
+    const groups = preview().groups;
+    expect(listSharedFriends(groups, [])).toEqual([]);
+    expect(listSharedFriends(groups, [{
+      id: crypto.randomUUID(), profile: emptyPublicProfile(), memberships: [
+        { groupId: 'goa', memberId: 'flat-1' },
+        { groupId: 'gone', memberId: 'goa-1' },
+        { groupId: 'goa', memberId: groups[0].viewerId },
+      ],
+    }])).toEqual([]);
+  });
+
   it('merges the same friend across groups and excludes the viewer', () => {
     const groups = preview().groups;
     const friends = listFriends(groups);

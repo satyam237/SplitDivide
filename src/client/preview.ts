@@ -13,7 +13,11 @@ function load(): z.infer<typeof snapshot> {
     localStorage.setItem(storageKey, JSON.stringify(initial));
     return initial;
   }
-  return snapshot.parse(JSON.parse(raw));
+  const saved = snapshot.parse(JSON.parse(raw));
+  // In the original device-only preview the creator always occupied the first slot.
+  // Shared groups instead use the role recorded in the database.
+  for (const group of saved.ledger.groups) group.ownerId ??= group.members[0].id;
+  return saved;
 }
 
 function commit(input: WriteRequest) {

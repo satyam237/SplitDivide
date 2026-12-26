@@ -3,10 +3,16 @@ import {
   toPublicProfile, type AccountProfile, type PublicProfile, type SocialState,
 } from '../contracts/social';
 import { personKey } from '../domain/social';
+import type { SocialClient } from '../contracts/messaging';
 import { seedDirectory } from '../fixtures/social';
 
 export const socialStorageKey = 'splitdvide:social:1';
 export const socialChangedEvent = 'splitdvide:social-changed';
+
+/** Select once by workspace mode. Errors in shared mode must never open the local demo. */
+export function socialSource(client?: Pick<SocialClient, 'directory' | 'profile'>) {
+  return client ?? { directory: readSocial, profile: updateAccountProfile };
+}
 
 function starterState(): SocialState {
   return {

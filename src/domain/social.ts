@@ -1,4 +1,5 @@
 import type { Group } from '../contracts/ledger';
+import type { SocialPeer } from '../contracts/messaging';
 import {
   profileFields, type ProfileField, type PublicProfile,
 } from '../contracts/social';
@@ -13,10 +14,7 @@ export type FriendSummary = {
   groups: Group[];
 };
 
-/**
- * Friends are the unique people you share a group with. The same person is
- * merged across groups by normalized name so common groups can be listed.
- */
+/** Only the local demo identifies simulated people by name. */
 export function listFriends(groups: Group[]): FriendSummary[] {
   const friends = new Map<string, FriendSummary>();
   for (const group of groups) {
@@ -34,6 +32,30 @@ export function listFriends(groups: Group[]): FriendSummary[] {
   }
   return [...friends.values()].sort((a, b) =>
     a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.key.localeCompare(b.key));
+}
+
+export type ProfileFriend = FriendSummary & { profile: PublicProfile; direct?: boolean };
+
+/** The directory vouches for the account. The ledger supplies only its group labels. */
+export function listSharedFriends(groups: Group[], peers: SocialPeer[]): ProfileFriend[] {
+  const byId = new Map(groups.map(group => [group.id, group]));
+  const friends: ProfileFriend[] = [];
+  for (const peer of peers) {
+    const common: Group[] = [];
+    let name = peer.name ?? '';
+    for (const { groupId, memberId } of peer.memberships) {
+      const group = byId.get(groupId);
+      if (!group || group.viewerId === memberId) continue;
+      const member = group.members.find(item => item.id === memberId);
+      if (!member) continue;
+      name ||= member.name;
+      common.push(group);
+    }
+    if (common.length || peer.friend) {
+      friends.push({ key: peer.id, name: name || 'Friend', groups: common, profile: peer.profile, direct: peer.friend });
+    }
+  }
+  return friends.sort((a, b) => a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }) || a.key.localeCompare(b.key));
 }
 
 export type ProfileRow = {

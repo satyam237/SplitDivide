@@ -1,7 +1,7 @@
 import dynamic from 'next/dynamic';
 import { ArrowLeftRight, BedDouble, CarFront, Lightbulb, Receipt, ShoppingBasket, Utensils } from 'lucide-react';
-import type { Entry, Group, Member, Payment } from '../contracts/ledger';
-import { expenseGuests, money } from '../domain/money';
+import type { Entry, Group, Member } from '../contracts/ledger';
+import { money, myBalance, positions } from '../domain/money';
 
 export function Logo() {
   return <span className="brand"><svg width="36" height="36" viewBox="0 0 40 40" aria-hidden="true">
@@ -53,20 +53,17 @@ export function EntryIcon({ entry }: { entry: Entry }) {
 export function balanceText(net: number) {
   return net > 0 ? 'You’re owed' : net < 0 ? 'You owe' : 'Settled up';
 }
-export function Balance({ net }: { net: number }) {
+export function Balance({ group }: { group: Group }) {
+  const net = myBalance(group);
+  if (net === 0 && group.settlement?.mode === 'leader' && positions(group).some(member => member.net !== 0)) {
+    return <span className="balance"><small>{group.viewerId === group.ownerId ? 'Leading settlement' : 'You’re even'}</small></span>;
+  }
   return <span className={`balance ${net > 0 ? 'credit' : net < 0 ? 'debit' : ''}`}>
-    <small>{balanceText(net)}</small>{net !== 0 && <strong>{money(Math.abs(net))}</strong>}
+    <small>{balanceText(net)}</small>{net !== 0 && <strong>{money(Math.abs(net), group.currency)}</strong>}
   </span>;
 }
 export function who(group: Group, id: string) {
-  if (id === group.viewerId) return 'You';
-  return group.members.find(m => m.id === id)?.name ?? expenseGuests(group).find(m => m.id === id)?.name ?? 'Unknown';
-}
-
-export function coverage(group: Group, payment: Payment) {
-  const others = payment.allocations?.filter(part => part.memberId !== payment.from);
-  if (!others?.length) return '';
-  return 'On behalf of ' + others.map(part => `${who(group, part.memberId)} (${money(part.amount)})`).join(', ');
+  return id === group.viewerId ? 'You' : group.members.find(m => m.id === id)?.name ?? 'Unknown';
 }
 
 // Keep the dialog and focus-management code off the initial dashboard path.

@@ -1,71 +1,101 @@
-import { useState } from 'react';
+'use client';
+
+import { useEffect, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import type { Group } from '../../contracts/ledger';
-import { expenseUpdates, shareChanges } from '../../domain/expense-edits';
+import { expenseNotices, noticeKey, unreadNotices, type ExpenseNotice } from '../../domain/expense-notices';
 import { money } from '../../domain/money';
-import { balanceText, who } from '../../ui/elements';
+import { who } from '../../ui/elements';
 import type { Inspect } from './list';
 
-type Update = ReturnType<typeof expenseUpdates>[number];
+const seenKey = 'splitdvide:expense-notices-seen';
 
-function difference(before: number, after: number) {
-  const delta = after - before;
-  return delta ? `${delta > 0 ? '+' : '−'}${money(Math.abs(delta))}` : 'no change';
+function signedMoney(amount: number, currency: string) {
+  return `${amount > 0 ? '+' : amount < 0 ? '−' : ''}${money(Math.abs(amount), currency)}`;
 }
 
-function UpdateSummary({ update }: { update: Update }) {
-  const { group, expense, edit: { at, before }, after, impact } = update;
-  const changes = shareChanges(before, after);
-  const own = changes.find(s => s.memberId === group.viewerId);
+function difference(before: number, after: number, currency: string) {
+  return signedMoney(after - before, currency);
+}
+
+function NoticeBody({ notice }: { notice: ExpenseNotice }) {
+  const { group, revision, before, shareChanges, payerChanges, balanceImpact } = notice;
+  const currency = group.currency;
+  const ownShare = shareChanges.find(part => part.memberId === group.viewerId);
   return <div className="min-w-0 grow">
-    <strong>{who(group, expense.creatorId)} edited {after.description}</strong>
-    <p className="subtle">{group.name} · <time dateTime={at}>{new Date(at).toLocaleString('en-IN', {
+    <strong>{who(group, notice.actorId)} edited {revision.description}</strong>
+    <p className="subtle">{group.name} · <time dateTime={notice.at}>{new Date(notice.at).toLocaleString('en-IN', {
       day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
     })}</time></p>
-    {before.payerId !== after.payerId && <p>Paid by: {who(group, before.payerId)} → {who(group, after.payerId)}</p>}
-    {before.amount !== after.amount && <p>Bill: {money(before.amount)} → {money(after.amount)} ({difference(before.amount, after.amount)})</p>}
-    {own && <p>Your share: {money(own.before)} → {money(own.after)} ({difference(own.before, own.after)})</p>}
-    <p>Group balance at edit: {difference(impact.before, impact.after)} · {balanceText(impact.after)}{impact.after !== 0 && ` ${money(Math.abs(impact.after))}`}</p>
+    {notice.amountBefore !== notice.amountAfter && <p>
+      Bill: {money(notice.amountBefore, currency)} → {money(notice.amountAfter, currency)}
+      {' '}({difference(notice.amountBefore, notice.amountAfter, currency)})
+    </p>}
+    {ownShare && <p>
+      Your share: {money(ownShare.before, currency)} → {money(ownShare.after, currency)}
+      {' '}({difference(ownShare.before, ownShare.after, currency)})
+    </p>}
+    <p>Your balance impact: {signedMoney(balanceImpact, currency)}</p>
     <details className="mt-1">
-      <summary className="cursor-pointer font-semibold">What changed</summary>
-      {before.description !== after.description && <p>{before.description} → {after.description}</p>}
-      {before.category !== after.category && <p>Category: {before.category} → {after.category}</p>}
-      {before.date !== after.date && <p>Date: {before.date} → {after.date}</p>}
-      {before.method !== after.method && <p>Split: {before.method} → {after.method}</p>}
-      <ul>{changes.map(s => <li key={s.memberId} className="wrap-anywhere">
-        {who(group, s.memberId)}: {money(s.before)} → {money(s.after)} ({difference(s.before, s.after)})
-      </li>)}</ul>
-      <p className="hint">Recorded payments haven’t changed.</p>
+      <summary className="cursor-pointer font-semibold">View split changes</summary>
+      {before.description !== revision.description && <p>{before.description} → {revision.description}</p>}
+      {before.date !== revision.date && <p>Date: {before.date} → {revision.date}</p>}
+      {before.category !== revision.category && <p>Category: {before.category} → {revision.category}</p>}
+      {!!payerChanges.length && <ul aria-label="Payment changes">
+        {payerChanges.map(part => <li key={part.memberId} className="wrap-anywhere">
+          {who(group, part.memberId)} paid: {money(part.before, currency)} → {money(part.after, currency)}
+          {' '}({difference(part.before, part.after, currency)})
+        </li>)}
+      </ul>}
+      {!!shareChanges.length && <ul aria-label="Share changes">
+        {shareChanges.map(part => <li key={part.memberId} className="wrap-anywhere">
+          {who(group, part.memberId)}: {money(part.before, currency)} → {money(part.after, currency)}
+          {' '}({difference(part.before, part.after, currency)})
+        </li>)}
+      </ul>}
+      <p className="hint">Recorded payments are unchanged.</p>
     </details>
   </div>;
 }
 
-function noticeId({ group, expense, version }: Update) {
-  return `${group.id}:${group.viewerId}:${expense.id}:${version}`;
-}
+export function ExpenseUpdates({ groups, inspect, all = false }: {
+  groups: Group[]; inspect: Inspect; all?: boolean;
+}) {
+  const [seen, setSeen] = useState<Record<string, number>>({});
+  useEffect(() => {
+    let active = true;
+    try {
+      const stored = JSON.parse(localStorage.getItem(seenKey) ?? '{}');
+      if (stored && typeof stored === 'object' && !Array.isArray(stored)) {
+        queueMicrotask(() => { if (active) setSeen(stored); });
+      }
+    } catch { /* Use in-memory acknowledgement if storage is unavailable. */ }
+    return () => { active = false; };
+  }, []);
+  const notices = expenseNotices(groups);
+  const visible = all ? notices : unreadNotices(notices, seen).slice(0, 3);
+  if (!visible.length) return null;
 
-export function ExpenseUpdates({ groups, inspect, all }: { groups: Group[]; inspect: Inspect; all: boolean }) {
-  const updates = expenseUpdates(groups);
-  const [dismissed, dismiss] = useState(() => {
-    try { return localStorage.getItem('splitdvide:last-edit-seen'); } catch { return null; }
-  });
-  const latest = updates[0];
-  const visible = all ? updates : latest && noticeId(latest) !== dismissed ? [latest] : [];
-  return <section aria-label="Expense updates" aria-live="polite">
-    {!!visible.length && <div className="panel mb-5">
-      {all && <h2 className="px-4 pt-4">Expense updates</h2>}
-      {visible.map(update => <div className="row !items-start" key={noticeId(update)}>
-        <Bell size={18} className="shrink-0 mt-1" aria-hidden="true"/>
-        <div className="min-w-0 grow">
-          <UpdateSummary update={update}/>
-          <button className="text-action" onClick={() => inspect(update.group, update.expense)}>View expense</button>
-        </div>
-        {!all && <button className="icon-button" aria-label="Dismiss update" onClick={() => {
-          const id = noticeId(update);
-          dismiss(id);
-          try { localStorage.setItem('splitdvide:last-edit-seen', id); } catch { /* Session only. */ }
-        }}><X size={18}/></button>}
-      </div>)}
-    </div>}
+  function dismiss(notice: ExpenseNotice) {
+    const key = noticeKey(notice.group, notice);
+    setSeen(previous => {
+      if ((previous[key] ?? 0) >= notice.version) return previous;
+      const next = { ...previous, [key]: notice.version };
+      try { localStorage.setItem(seenKey, JSON.stringify(next)); } catch { /* Session only. */ }
+      return next;
+    });
+  }
+
+  return <section className="panel mb-5" aria-label="Expense updates" aria-live="polite">
+    <h2 className="px-4 pt-4">Expense updates</h2>
+    {visible.map(notice => <div className="row !items-start" key={`${noticeKey(notice.group, notice)}:${notice.version}`}>
+      <Bell size={18} className="mt-1 shrink-0" aria-hidden="true"/>
+      <NoticeBody notice={notice}/>
+      <div className="flex shrink-0 flex-col items-end gap-1">
+        <button className="text-action" onClick={() => inspect(notice.group, notice.expense)}>View expense</button>
+        {!all && <button className="icon-button" aria-label={`Dismiss update for ${notice.expense.description}`}
+          onClick={() => dismiss(notice)}><X size={18}/></button>}
+      </div>
+    </div>)}
   </section>;
 }

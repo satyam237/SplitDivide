@@ -33,7 +33,19 @@
     "**/*.ts",
     "**/*.tsx",
     ".next/types/**/*.ts",
-    ".next/dev/types/**/*.ts"
+    ".next/dev/types/**/*.ts",
+    ".next-shared/types/**/*.ts",
+    ".next-shared/dev/types/**/*.ts",
+    ".next-voids/types/**/*.ts",
+    ".next-voids/dev/types/**/*.ts",
+    ".next-leader/types/**/*.ts",
+    ".next-leader/dev/types/**/*.ts",
+    ".next-guests/types/**/*.ts",
+    ".next-guests/dev/types/**/*.ts",
+    ".next-attachments/types/**/*.ts",
+    ".next-attachments/dev/types/**/*.ts",
+    ".next-social/types/**/*.ts",
+    ".next-social/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

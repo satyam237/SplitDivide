@@ -57,11 +57,12 @@ export function FriendChat({ friendKey, friendName }: { friendKey: string; frien
       <h2 id={`${inputId}-title`}>Messages</h2>
       <span className="lock-pill"><Lock size={13} aria-hidden="true"/> Encrypted</span>
     </div>
+    <p className="hint">Local preview only. Messages stay in this browser and won’t reach {friendName}.</p>
     <div className="panel chat-card">
       <div className="chat-log" role="log" aria-live="polite" aria-label={`Messages with ${friendName}`}>
         {loading && <p className="chat-empty" role="status">Unlocking conversation…</p>}
         {!loading && !messages.length && <p className="chat-empty">
-          No messages yet. Say hello to {friendName} — this chat is end-to-end encrypted.
+          Try saving a message on this device.
         </p>}
         {!loading && messages.map(message => <div key={message.id} className="chat-bubble">
           {message.verified
@@ -83,9 +84,9 @@ export function FriendChat({ friendKey, friendName }: { friendKey: string; frien
     {error && <p className="error chat-error" role="alert">{error}</p>}
     <details className="chat-crypto">
       <summary><ShieldCheck size={17} aria-hidden="true"/> Encryption details</summary>
-      <p>Messages are encrypted with AES-256-GCM using a key derived from an ECDH exchange. Only ciphertext is stored in this browser; plaintext stays in memory while you read this chat.</p>
+      <p>Preview messages are encrypted with AES-256-GCM. This browser stores the encrypted messages and the key that unlocks them.</p>
       {safety && <p>Safety code: <code>{safety}</code></p>}
-      <p className="hint">The local preview keeps your private key in this browser and simulates {friendName}’s public key on this device. In shared mode, each person’s private key stays on their own device.</p>
+      <p className="hint">This preview simulates {friendName}’s public key. Anyone who can open this preview can read its messages.</p>
     </details>
   </section>;
 }

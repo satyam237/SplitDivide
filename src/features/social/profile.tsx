@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { ChevronRight, Lock } from 'lucide-react';
 import type { Save } from '../../contracts/ledger';
+import type { SocialClient } from '../../contracts/messaging';
 import {
   profileFields, toPublicProfile, validEmail, validPhone, validUsername,
   type ProfileField, type ProfileVisibility, type PublicProfile,
@@ -40,8 +41,8 @@ export function ProfileDetails({ name, profile, label }: { name: string; profile
   </dl>;
 }
 
-export function YouAccount({ profile, onEdit }: { profile: string; onEdit: () => void }) {
-  const { state, error } = useSocialState();
+export function YouAccount({ profile, onEdit, client }: { profile: string; onEdit: () => void; client?: SocialClient }) {
+  const { state, error, refresh } = useSocialState(client);
   return <>
     <div className="panel">
       <button className="row" onClick={onEdit}>
@@ -51,7 +52,8 @@ export function YouAccount({ profile, onEdit }: { profile: string; onEdit: () =>
       </button>
     </div>
     {!state && !error && <p className="hint" role="status">Loading account details…</p>}
-    {error && <p className="hint" role="alert">Couldn’t load account details. Refresh to try again.</p>}
+    {error && <div className="hint" role="alert">Couldn’t refresh account details.
+      <button className="text-action" onClick={() => void refresh()}>Try again</button></div>}
     {state && !state.account.setupComplete && <section className="panel account-callout">
       <h2>Finish account setup</h2>
       <p>Add your username and contact details, then choose what friends can see on your public profile.</p>
@@ -59,19 +61,21 @@ export function YouAccount({ profile, onEdit }: { profile: string; onEdit: () =>
     </section>}
     {state && <>
       <h2>Public profile preview</h2>
-      <p className="hint">This is what friends can see. Everything else stays private.</p>
+      <p className="hint">{client
+        ? 'Only people in your groups can see this profile. Your display name always appears in group records.'
+        : 'This profile is a local preview. Your details stay in this browser.'}</p>
       <ProfileDetails name={profile} profile={toPublicProfile(state.account)} label="Public profile preview"/>
     </>}
   </>;
 }
 
-function AccountForm({ profile, save, onDone, initial }: {
+function AccountForm({ profile, save, onDone, initial, updateAccount }: {
   profile: string;
   save: Save;
   onDone: () => void;
+  updateAccount: ReturnType<typeof useSocialState>['updateAccount'];
   initial: { username: string; email: string; phone: string; visibility: ProfileVisibility };
 }) {
-  const { updateAccount } = useSocialState();
   const [name, setName] = useState(profile);
   const [username, setUsername] = useState(initial.username);
   const [email, setEmail] = useState(initial.email);
@@ -95,7 +99,7 @@ function AccountForm({ profile, save, onDone, initial }: {
     });
     onDone();
   }}>
-    <p className="hint">These details belong to your account. Only fields marked public are shared on your profile.</p>
+    <p className="hint">Choose what appears on your profile. Group records always show your display name, even when it’s private on your profile.</p>
     <label>Display name
       <input required maxLength={36} autoComplete="name" aria-label="Display name" value={name} onChange={event => setName(event.target.value)}/>
     </label>
@@ -116,7 +120,7 @@ function AccountForm({ profile, save, onDone, initial }: {
     </label>
     <fieldset className="visibility-list">
       <legend>Visible to friends</legend>
-      <p className="hint">Turn on only what you want other people to see on your public profile.</p>
+      <p className="hint">People can find you in the directory by your public name or username. Only turn on details you want to share.</p>
       {profileFields.map(field => <label className="visibility-item" key={field}>
         <span className="row-content">
           <strong>{fieldCopy[field].label}</strong>
@@ -136,14 +140,16 @@ function AccountForm({ profile, save, onDone, initial }: {
   </Form>;
 }
 
-export function AccountSettings({ profile, save, onDone }: { profile: string; save: Save; onDone: () => void }) {
-  const { state, error } = useSocialState();
+export function AccountSettings({ profile, save, onDone, client }: {
+  profile: string; save: Save; onDone: () => void; client?: SocialClient;
+}) {
+  const { state, error, updateAccount } = useSocialState(client);
   if (!state) return <div className="sheet-body">
     <p className="subtle" role={error ? 'alert' : 'status'}>{error
       ? 'Couldn’t load account details. Close and try again.'
       : 'Loading account details…'}</p>
   </div>;
-  return <AccountForm profile={profile} save={save} onDone={onDone} initial={{
+  return <AccountForm profile={profile} save={save} onDone={onDone} updateAccount={updateAccount} initial={{
     username: state.account.username,
     email: state.account.email,
     phone: state.account.phone,

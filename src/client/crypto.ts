@@ -3,7 +3,7 @@
  *
  * Each conversation uses an AES-256-GCM key derived with ECDH (P-256) and
  * HKDF-SHA-256. Message metadata is authenticated as additional data so a
- * ciphertext cannot be moved to another sender, recipient, id or timestamp.
+ * ciphertext cannot be moved to another sender, recipient or message ID.
  */
 
 export type KeyPairJwk = {
@@ -65,9 +65,12 @@ export async function safetyCode(publicA: JsonWebKey, publicB: JsonWebKey): Prom
   return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
 }
 
-export async function conversationKey(mine: KeyPairJwk, peerPublicKey: JsonWebKey): Promise<CryptoKey> {
+export async function conversationKey(
+  mine: { publicKey: JsonWebKey; privateKey: JsonWebKey | CryptoKey }, peerPublicKey: JsonWebKey,
+): Promise<CryptoKey> {
   const api = subtle();
-  const privateKey = await api.importKey('jwk', mine.privateKey, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+  const privateKey = 'algorithm' in mine.privateKey ? mine.privateKey
+    : await api.importKey('jwk', mine.privateKey, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
   const publicKey = await api.importKey('jwk', peerPublicKey, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
   const shared = await api.deriveBits({ name: 'ECDH', public: publicKey }, privateKey, 256);
   const material = await api.importKey('raw', shared, 'HKDF', false, ['deriveKey']);

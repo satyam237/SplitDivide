@@ -1,56 +1,51 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
-import type { SocialState } from '../contracts/social';
-import {
-  readSocial, socialChangedEvent, socialStorageKey, updateAccountProfile,
-  type AccountProfileInput,
-} from './social';
+import { useEffect, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import type { Directory, FriendAction, SocialClient } from '../contracts/messaging';
+import type { AccountProfile, SocialState } from '../contracts/social';
+import { socialChangedEvent, socialSource, socialStorageKey } from './social';
 
-/** Keeps the local account profile in sync across components and browser tabs. */
-export function useSocialState() {
-  const [state, setState] = useState<SocialState | null>(null);
-  const [error, setError] = useState(false);
-
-  const refresh = useCallback(async () => {
-    try {
-      setState(await readSocial());
-      setError(false);
-    } catch {
-      setError(true);
-    }
-  }, []);
+/** A signed-in workspace gets its own QueryClient, cleared on sign-out. */
+export function useSocialState(client?: SocialClient) {
+  const cache = useQueryClient();
+  const key = useMemo(() => client ? ['shared-social', client.accountId] : ['preview-social'], [client]);
+  const source = socialSource(client);
+  const query = useQuery<Directory | SocialState>({
+    queryKey: key,
+    queryFn: async ({ signal }) => source.directory(signal),
+    retry: false, gcTime: 0, networkMode: 'always',
+    refetchInterval: client ? 15_000 : false,
+  });
 
   useEffect(() => {
-    let active = true;
     function load() {
-      readSocial().then(state => {
-        if (!active) return;
-        setState(state);
-        setError(false);
-      }, () => {
-        if (active) setError(true);
-      });
+      void cache.invalidateQueries({ queryKey: key, exact: true });
     }
-    load();
     function onStorage(event: StorageEvent) {
-      if (event.key === socialStorageKey || event.key === null) load();
+      if (!client && (event.key === socialStorageKey || event.key === null)) load();
     }
     window.addEventListener('storage', onStorage);
     window.addEventListener(socialChangedEvent, load);
     return () => {
-      active = false;
       window.removeEventListener('storage', onStorage);
       window.removeEventListener(socialChangedEvent, load);
     };
-  }, []);
+  }, [cache, client, key]);
 
-  const updateAccount = useCallback(async (input: AccountProfileInput) => {
-    const next = await updateAccountProfile(input);
-    setState(next);
-    setError(false);
-    return next;
-  }, []);
+  async function replace(next: Directory | SocialState) {
+    // A read that started before this write must not undo the new visibility.
+    await cache.cancelQueries({ queryKey: key, exact: true });
+    if (cache.getQueryState(key)) cache.setQueryData(key, next);
+  }
 
-  return { state, error, updateAccount, refresh };
+  async function updateAccount(input: AccountProfile) {
+    await replace(await source.profile(input));
+  }
+
+  async function requestFriend(peerId: string, action: FriendAction) {
+    if (client) await replace(await client.friendRequest(peerId, action));
+  }
+
+  return { state: query.data, error: query.isError, updateAccount, requestFriend, refresh: query.refetch };
 }
