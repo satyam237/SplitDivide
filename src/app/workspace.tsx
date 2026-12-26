@@ -25,7 +25,7 @@ import { InstallApp } from '../features/install';
 import { ClaimInvite, GroupInvitations, ManageInvite, clearInviteLink, useInviteLink } from '../features/groups/invites';
 import { SharedWorkspace } from '../features/identity/workspace';
 import { PasswordSettings } from '../features/identity/password';
-import { MemberAccess, NewGroup, NewMember } from '../features/groups/forms';
+import { GroupSettings, MemberAccess, NewGroup, NewMember } from '../features/groups/forms';
 import { GroupList, Summary } from '../features/home/overview';
 import { PersonalForm, DeleteRecord } from '../features/personal/form';
 import { PersonalLedger, RecordDetail } from '../features/personal/ledger';
@@ -51,7 +51,7 @@ const pages = [
 const views = [...pages, { id: 'you', label: 'You', icon: CircleUserRound, href: '/?view=you' }];
 
 type Modal = { kind: 'New group' | 'Account' | 'Remove sample groups' }
-  | { kind: 'Add member' | 'Group permissions'; group: Group }
+  | { kind: 'Add member' | 'Group permissions' | 'Group settings'; group: Group }
   | { kind: 'Remove member'; group: Group; memberId: string }
   | { kind: 'Delete account' }
   | { kind: 'Group invite'; group: Group; memberId: string }
@@ -163,6 +163,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
     {group ? <GroupDetail group={group} tab={tab === 'balances' || tab === 'members' ? tab : 'expenses'}
       client={shared} refresh={refresh} permissions={() => open({ kind: 'Group permissions', group })}
       addMember={() => open({ kind: 'Add member', group })} addExpense={add} inspect={inspect}
+      settings={() => open({ kind: 'Group settings', group })}
       manageInvite={shared ? memberId => open({ kind: 'Group invite', group, memberId }) : undefined}
       removeMember={member => open({ kind: 'Remove member', group, memberId: member })}
       changeRoute={() => open({ kind: 'Change settlement route', group })}
@@ -243,6 +244,8 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
     {modal && !(shared && token) && <Sheet key={modal.kind} title={modal.kind} busy={saving} close={() => open(null)}>
       {modal.kind === 'New group' && <NewGroup profile={profile} save={submit} groups={groups} client={shared?.social}/>}
       {modal.kind === 'Account' && <AccountSettings client={shared?.social} profile={profile} save={save} onDone={() => open(null)}/>}
+      {modal.kind === 'Group settings' && modalGroup && modalGroup.ownerId === modalGroup.viewerId &&
+        <GroupSettings group={modalGroup} save={submit}/>}
       {modal.kind === 'Add member' && modalGroup && <NewMember group={modalGroup} save={submit} groups={groups} client={shared?.social}/>}
       {modal.kind === 'Group permissions' && modalGroup && <MemberAccess group={modalGroup} save={submit}/>}
       {modal.kind === 'Remove member' && modalGroup && <Form label="Remove member" submit={() => submit({

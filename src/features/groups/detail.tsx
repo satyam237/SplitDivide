@@ -1,6 +1,6 @@
 import Link from 'next/link';
 import { useEffect, useRef } from 'react';
-import { ArrowLeft, Download, Plus, Settings2, UserPlus } from 'lucide-react';
+import { ArrowLeft, Download, Plus, Settings, Settings2, UserPlus } from 'lucide-react';
 import type { SharedClient } from '../../client/shared';
 import { useSocialState } from '../../client/use-social';
 import type { Group, Payment } from '../../contracts/ledger';
@@ -16,14 +16,15 @@ import { Settlement } from '../balances/settlement';
 
 type MemberProps = {
   group: Group; addMember: () => void; manageInvite?: (memberId: string) => void;
-  removeMember: (memberId: string) => void; permissions: () => void; client?: SharedClient; refresh: () => void;
+  removeMember: (memberId: string) => void; permissions: () => void; settings: () => void;
+  client?: SharedClient; refresh: () => void;
 };
 
 export function GroupDetail({ tab, addExpense, pay, recordEarlier, changeRoute, inspect, ...members }: MemberProps & {
   tab: string; addExpense: () => void;
   pay: (payment: Payment) => void; recordEarlier: (beforeExpenseId: string) => void; changeRoute: () => void; inspect: Inspect;
 }) {
-  const { group } = members;
+  const { group, settings } = members;
   const active = activeMembers(group);
   function exportCsv() {
     const url = URL.createObjectURL(new Blob([activityCsv([group])], { type: 'text/csv;charset=utf-8' }));
@@ -32,7 +33,11 @@ export function GroupDetail({ tab, addExpense, pay, recordEarlier, changeRoute, 
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
   return <>
-    <Link className="text-action" href="/?view=groups"><ArrowLeft size={18}/> All groups</Link>
+    <div className="actions justify-between">
+      <Link className="text-action" href="/?view=groups"><ArrowLeft size={18}/> All groups</Link>
+      {group.ownerId === group.viewerId &&
+        <button type="button" className="text-action" onClick={settings}><Settings size={18}/>Group settings</button>}
+    </div>
     <header className="page-head group-head">
       <GroupArt theme={group.theme}/><div className="grow min-w-0"><h1>{group.name}</h1><p className="subtle">{active.length} members · {money(spending(group), group.currency)} spent · {group.currency}</p></div>
       <Balance group={group}/>

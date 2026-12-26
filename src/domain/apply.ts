@@ -1,15 +1,17 @@
 import { MAX_ATTACHMENTS } from '../contracts/attachments';
 import type { Command, Entry, Expense, ExpenseAttachment, ExpenseRevision, Group, Guest, Ledger, PayerPart, PaymentEntry, PersonalEntry, ReceiptItem, Share } from '../contracts/ledger';
 import { appendRevision, expenseRevisions, expenseValues } from './expense';
-import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, splitEqual } from './money';
+import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, roundingOverflow, roundSplit, splitEqual } from './money';
 import { canAddMembers, memberLabels } from './membership';
 import { localDate } from './dates';
 import { earlierPayments } from './money/earlier-payments';
 
 /** Resolve member shares and one-off people together. The payer fronts the one-off total. */
 function resolveSplit(command: Extract<Command, { type: 'addExpense' | 'reviseExpense' }>, group: Group,
-  previous: Guest[]): { shares: Share[]; guests: Guest[] } {
+  current?: Expense) {
+  const previous = current?.guests ?? [];
   const guests = command.guests ?? [];
+  const rounding = command.rounding ?? (current ? current.rounding : group.expenseRounding?.mode) ?? 'none';
   const active = activeMembers(group);
   if (new Set(guests.map(person => person.id)).size !== guests.length ||
       guests.some(person => active.some(member => member.id === person.id)) ||
@@ -30,8 +32,16 @@ function resolveSplit(command: Extract<Command, { type: 'addExpense' | 'reviseEx
     resolved = guests.map(person => ({ id: person.id, name: person.name, amount: person.amount }));
   }
   checkShares(command.amount - resolved.reduce((sum, person) => sum + person.amount, 0), shares, active);
-  // Keep a payment tick only while that one-off person's amount is unchanged.
-  return { shares, guests: resolved.map(person => ({ ...person,
+  let originalSplit: Expense['originalSplit'];
+  if (rounding !== 'none') {
+    const result = roundSplit({ ...command, shares, guests: resolved, rounding });
+    if (!result) throw new Error(roundingOverflow);
+    originalSplit = { shares: command.shares, guests: guests.map(({ id, amount }) => ({ id, amount })) };
+    shares = result.shares;
+    resolved = result.guests;
+  }
+  // Keep a payment tick only while that one-off person's final amount is unchanged.
+  return { rounding, originalSplit, shares, guests: resolved.map(person => ({ ...person,
     paidAt: previous.find(old => old.id === person.id && old.amount === person.amount)?.paidAt ?? null })) };
 }
 
@@ -76,6 +86,12 @@ function normalizeItems(items: ReceiptItem[] | null | undefined, group: Group): 
 function addToGroup(group: Group, command: Extract<Command, { groupId: string }>, id: string, linked?: string[]): Group {
   if (command.revision !== group.revision) throw new Error('This group changed. Review the new balances and try again.');
   const updated = { ...group, sample: false, revision: group.revision + 1 };
+  if (command.type === 'setExpenseRounding') {
+    if (group.ownerId !== group.viewerId) throw new Error('Only the group creator can change expense rounding.');
+    return { ...updated, expenseRounding: {
+      kind: 'expenseRounding', id, creatorId: group.viewerId, mode: command.mode, createdAt: new Date().toISOString(),
+    } };
+  }
   if (command.type === 'setSettlementRoute') {
     if (group.ownerId !== group.viewerId || !group.members.some(m => m.id === group.ownerId)) {
       throw new Error('Only the group creator can change the settlement route.');
@@ -130,11 +146,11 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
     }
     const { description, amount, category, payerId, method, date } = command;
     if (!activeMembers(group).some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
-    const split = resolveSplit(command, group, current.guests ?? []);
+    const split = resolveSplit(command, group, current);
     const payers = normalizePayers(command, group);
     const items = normalizeItems(command.items ?? current.items ?? null, group);
     const entry: Expense = { ...current, version, description, amount, category, payerId, method, date,
-      shares: split.shares, ...(payers ? { payers } : { payers: null }), guests: split.guests,
+      ...split, payers,
       ...(items ? { items } : { items: null }),
       attachments: normalizeAttachments(command.attachments ?? current.attachments ?? null) };
     const revision: ExpenseRevision = { ...expenseValues(entry), version, action: 'revised', actorId: group.viewerId, at };
@@ -171,11 +187,11 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
   if (command.type === 'addExpense') {
     const { description, amount, category, payerId, method, date } = command;
     if (!activeMembers(group).some(m => m.id === payerId)) throw new Error('Choose a payer in this group.');
-    const split = resolveSplit(command, group, []);
+    const split = resolveSplit(command, group);
     const payers = normalizePayers(command, group);
     const items = normalizeItems(command.items, group);
-    const values = { description, amount, category, payerId, method, date, shares: split.shares,
-      ...(payers ? { payers } : {}), guests: split.guests, ...(items ? { items } : {}),
+    const values = { description, amount, category, payerId, method, date, ...split,
+      ...(payers ? { payers } : {}), ...(items ? { items } : {}),
       attachments: normalizeAttachments(command.attachments) };
     entry = { ...base, kind: 'expense', ...values, voided: null,
       history: [{ ...values, version: 1, action: 'created', actorId: base.creatorId, at: base.createdAt }] };

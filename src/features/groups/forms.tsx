@@ -61,6 +61,29 @@ export function NewGroup({ save, profile, client, groups }: PeopleProps & { prof
   </Form>;
 }
 
+export function GroupSettings({ group, save }: { group: Group; save: Save }) {
+  const initial = group.expenseRounding?.mode ?? 'none';
+  const [enabled, setEnabled] = useState(initial !== 'none');
+  const [direction, setDirection] = useState<'up' | 'down'>(initial === 'up' ? 'up' : 'down');
+  const mode = enabled ? direction : 'none';
+  return <Form label="Save settings" disabled={mode === initial} submit={() =>
+    save({ type: 'setExpenseRounding', groupId: group.id, revision: group.revision, mode })}>
+    <fieldset>
+      <legend>{group.name}</legend>
+      <label className="checkbox-row"><input type="checkbox" role="switch" checked={enabled}
+        onChange={event => setEnabled(event.target.checked)}/>Round new expenses</label>
+      {enabled && <div className="segments">
+        <button type="button" aria-pressed={direction === 'up'} onClick={() => setDirection('up')}>Round up</button>
+        <button type="button" aria-pressed={direction === 'down'} onClick={() => setDirection('down')}>Round down</button>
+      </div>}
+      <p className="hint">{enabled
+        ? 'Round each person’s share to whole currency units. The first payer takes the difference so the bill total stays the same.'
+        : 'Keep shares exact to two decimal places.'}</p>
+    </fieldset>
+    <p className="hint">This sets the default for everyone in the group. You can change it on each expense. Existing expenses won’t change.</p>
+  </Form>;
+}
+
 export function NewMember({ group, save, client, groups }: PeopleProps & { group: Group }) {
   const [name, setName] = useState('');
   const [selected, select] = useState<Person[]>([]);

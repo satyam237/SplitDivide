@@ -74,6 +74,9 @@ function describe(group: Group, before: ExpenseRevision | undefined, after: Expe
   if (before.date !== after.date) parts.push(`date ${dateLabel(after.date)}`);
   if (before.payerId !== after.payerId) parts.push(`paid by ${who(group, after.payerId)}`);
   if (before.method !== after.method) parts.push(methodLabel(after.method).toLowerCase());
+  if ((before.rounding ?? 'none') !== (after.rounding ?? 'none')) {
+    parts.push(after.rounding && after.rounding !== 'none' ? `rounding ${after.rounding}` : 'rounding off');
+  }
   if (shareKey(before.shares) !== shareKey(after.shares)) parts.push('shares');
   if (JSON.stringify(before.guests ?? []) !== JSON.stringify(after.guests ?? [])) parts.push('one-off people');
   const attachmentKey = (items: { id: string }[] | null | undefined) => (items ?? []).map(item => item.id).sort().join(',');
@@ -105,7 +108,8 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
       {entry.voided && <span className="tag">Voided</span>}</h3>
     <p className="subtle">{group.name} · {dateLabel(entry.date)}</p>
     {entry.kind === 'expense' ? <>
-      <p>{paidBy(group, entry)} paid {money(entry.amount, group.currency)} · {methodLabel(entry.method)}</p>
+      <p>{paidBy(group, entry)} paid {money(entry.amount, group.currency)} · {methodLabel(entry.method)}
+        {entry.rounding && entry.rounding !== 'none' && ` · Rounded ${entry.rounding}`}</p>
       <ul aria-label="Shares">{entry.shares.map(s => <li className="line" key={s.memberId}>{who(group, s.memberId)} <strong>{money(s.amount, group.currency)}</strong></li>)}</ul>
       {!!(entry.payers?.length && entry.payers.length > 1) && <ul aria-label="Payers">{entry.payers.map(part =>
         <li className="line" key={part.memberId}>{who(group, part.memberId)} paid <strong>{money(part.amount, group.currency)}</strong></li>)}</ul>}

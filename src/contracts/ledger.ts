@@ -12,6 +12,7 @@ export type Currency = (typeof currencies)[number];
 const currency = z.enum(currencies);
 const member = z.object({ id, name: personName, removedAt: z.iso.datetime().nullish() });
 const share = z.object({ memberId: id, amount: z.int().min(0).max(99_999_999_999) });
+const roundingMode = z.enum(['none', 'up', 'down']);
 const payerPart = z.object({ memberId: id, amount });
 const receiptItem = z.object({
   name: z.string().trim().min(1).max(80), amount, memberIds: z.array(id).max(50).optional(),
@@ -19,10 +20,14 @@ const receiptItem = z.object({
 // Someone outside the group who shares one expense only. The payer fronts their share.
 const guest = z.object({ id, name: personName, amount: z.int().min(0).max(99_999_999_999), paidAt: z.iso.datetime().nullish() });
 const base = z.object({ id, date: z.iso.date(), createdAt: z.iso.datetime(), creatorId: id, version: z.int().positive() });
-const expenseFields = z.object({
+const expenseInput = z.object({
   description: z.string().trim().min(1).max(90), category: z.enum(categories),
   amount, payerId: id, method: z.enum(['equal', 'exact', 'percent', 'share']),
-  shares: z.array(share).min(1).max(50),
+  rounding: roundingMode.optional(),
+  shares: z.array(share.extend({
+    // Keep entered percentages (basis points) and share units for editing.
+    weight: z.int().min(0).max(1_000_000).optional(),
+  })).min(1).max(50),
   // Optional multi-payer breakdown. Older entries only have payerId for the full total.
   payers: z.array(payerPart).min(1).max(50).nullish(),
   guests: z.array(guest).max(10).nullish(),
@@ -30,6 +35,13 @@ const expenseFields = z.object({
   items: z.array(receiptItem).max(60).nullish(),
   // Receipt metadata only; file bytes live outside the ledger snapshot.
   attachments: z.array(attachmentMetaSchema).max(MAX_ATTACHMENTS).nullish(),
+});
+const expenseFields = expenseInput.extend({
+  // Balances use the final shares. Only the ledger can record the pre-rounding inputs.
+  originalSplit: z.object({
+    shares: expenseInput.shape.shares,
+    guests: z.array(guest.pick({ id: true, amount: true })).max(10),
+  }).optional(),
 });
 const paymentFields = z.object({ from: id, to: id, amount });
 const settlementMode = z.enum(['direct', 'leader']);
@@ -74,6 +86,9 @@ const group = z.object({
   membersCanAdd: z.boolean().optional(),
   pendingCount: z.int().nonnegative().optional(),
   pendingInvites: z.array(z.object({ id: z.uuid(), inviter: id, name: personName.optional(), peerId: z.uuid().optional() })).optional(),
+  expenseRounding: z.object({
+    kind: z.literal('expenseRounding'), id, mode: roundingMode, creatorId: id, createdAt: z.iso.datetime(),
+  }).nullish(),
   // Only slots this viewer can manage. No provider identities are exposed.
   inviteSlots: z.array(id).nullish(),
   issuedInvites: z.array(z.object({ memberId: id, expiresAt: z.iso.datetime() })).nullish(),
@@ -95,14 +110,15 @@ export const commandSchema = z.discriminatedUnion('type', [
   targeted.extend({ type: z.literal('setMemberAccess'), membersCanAdd: z.boolean() }),
   targeted.extend({ type: z.literal('addMember'), name: personName }),
   z.object({ type: z.literal('removeMember'), groupId: id, revision: z.int().nonnegative(), memberId: id }),
-  targeted.extend({ type: z.literal('addExpense'), date: z.iso.date(), ...expenseFields.shape }),
-  targeted.extend({ type: z.literal('reviseExpense'), id, version: z.int().positive(), date: z.iso.date(), ...expenseFields.shape }),
+  targeted.extend({ type: z.literal('addExpense'), date: z.iso.date(), ...expenseInput.shape }),
+  targeted.extend({ type: z.literal('reviseExpense'), id, version: z.int().positive(), date: z.iso.date(), ...expenseInput.shape }),
   targeted.extend({ type: z.literal('voidExpense'), id, version: z.int().positive(), reason }),
   targeted.extend({ type: z.literal('voidPayment'), id, version: z.int().positive(), reason }),
   targeted.extend({ type: z.literal('setGuestPaid'), id, version: z.int().positive(), guestId: id, paid: z.boolean() }),
   targeted.extend({ type: z.literal('recordPayment'), ...paymentFields.shape }),
   targeted.extend({ type: z.literal('recordEarlierPayment'), ...paymentFields.shape, beforeExpenseId: id, date: z.iso.date() }),
   targeted.extend({ type: z.literal('setSettlementRoute'), mode: settlementMode }),
+  targeted.extend({ type: z.literal('setExpenseRounding'), mode: roundingMode }),
   z.object({ type: z.literal('addPersonal'), ...personalFields.shape }).refine(validPersonalRecord),
   z.object({ type: z.literal('revisePersonal'), id, version: z.int().positive(), ...personalFields.shape }).refine(validPersonalRecord),
   z.object({ type: z.literal('settlePersonal'), id, version: z.int().positive(), settled: z.boolean() }),
@@ -122,6 +138,7 @@ export type Share = Expense['shares'][number];
 export type ExpenseAttachment = AttachmentMeta;
 export type Guest = z.infer<typeof guest>;
 export type Payment = z.infer<typeof paymentFields>;
+export type RoundingMode = z.infer<typeof roundingMode>;
 export type SettlementMode = z.infer<typeof settlementMode>;
 export type PaymentEntry = Extract<Entry, { kind: 'payment' }>;
 export type ReceiptItem = z.infer<typeof receiptItem>;

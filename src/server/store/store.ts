@@ -79,6 +79,9 @@ async function queryLedger(db: Connection, personal: boolean, attachments: boole
                  WHERE i.group_id = g.id AND i.expires_at > statement_timestamp()
                    AND (viewer.role = 'owner' OR i.inviter = viewer.id)
                ), '[]'::jsonb),
+               'expenseRounding', (SELECT e.entry FROM splitdvide_private.entries e
+                                   WHERE e.group_id = g.id AND e.entry ->> 'kind' = 'expenseRounding'
+                                   ORDER BY e.revision DESC LIMIT 1),
                'inviteSlots', CASE WHEN viewer.role = 'owner' OR g.members_can_add THEN COALESCE((
                  SELECT jsonb_agg(m.id ORDER BY m.position) FROM splitdvide_private.members m
                  WHERE m.group_id = g.id AND m.account_id IS NULL AND m.removed_at IS NULL
@@ -100,7 +103,7 @@ async function queryLedger(db: Connection, personal: boolean, attachments: boole
                'entries', COALESCE((
                  SELECT jsonb_agg(e.entry ORDER BY e.revision DESC)
                  FROM splitdvide_private.entries e
-                 WHERE e.group_id = g.id AND e.entry ->> 'kind' IS DISTINCT FROM 'settlementRoute'
+                 WHERE e.group_id = g.id AND e.entry ->> 'kind' NOT IN ('settlementRoute', 'expenseRounding')
                ), '[]'::jsonb)
              ) ORDER BY g.created_at DESC, g.id)
              FROM splitdvide_private.members viewer
@@ -241,7 +244,8 @@ export function createSharedStore(db: Database): SharedStore {
 
         let before: Ledger = { profile: savedProfile, groups: [], personal: [] };
         if ('groupId' in command) {
-          const permission = command.type === 'setMemberAccess' || command.type === 'setSettlementRoute' || command.type === 'removeMember'
+          const permission = command.type === 'setExpenseRounding' || command.type === 'setMemberAccess' ||
+            command.type === 'setSettlementRoute' || command.type === 'removeMember'
             ? 'owner' : command.type === 'addMember' || command.type === 'addPeople' ? 'add' : 'member';
           const { revision } = await lockGroup(tx, actorId, command.groupId, permission);
           if (revision !== command.revision) throw new LedgerError('conflict');
@@ -367,9 +371,10 @@ export function createSharedStore(db: Database): SharedStore {
             `, [group.id, command.id, group.revision, JSON.stringify(entry)]);
             if (!updated) throw new LedgerError('invalid');
           } else if (command.type !== 'addMember' && command.type !== 'addPeople') {
-            // Route changes are append-only, owner-authored events, not financial entries.
+            // Group settings are append-only, owner-authored events, not financial entries.
             // The group revision lock and commit hint cover both kinds of writes.
-            const event = command.type === 'setSettlementRoute' ? group.settlement : group.entries[0];
+            const event = command.type === 'setSettlementRoute' ? group.settlement
+              : command.type === 'setExpenseRounding' ? group.expenseRounding : group.entries[0];
             await tx.query(`
               INSERT INTO splitdvide_private.entries (group_id, revision, entry) VALUES ($1, $2, $3::text::jsonb)
             `, [group.id, group.revision, JSON.stringify(event)]);

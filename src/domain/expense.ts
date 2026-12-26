@@ -3,6 +3,7 @@ import type { Expense, ExpenseRevision } from '../contracts/ledger';
 export function expenseValues(expense: Expense) {
   const { description, category, amount, date, payerId, method, shares, payers, guests, items, attachments } = expense;
   return { description, category, amount, date, payerId, method, shares,
+    rounding: expense.rounding, originalSplit: expense.originalSplit,
     ...(payers?.length ? { payers } : {}),
     guests: guests ?? null, ...(items?.length ? { items } : {}),
     attachments: attachments ?? null };

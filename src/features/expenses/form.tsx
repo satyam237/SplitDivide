@@ -1,9 +1,9 @@
 import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { AttachmentMeta } from '../../contracts/attachments';
-import { categories, type Expense, type Group, type ReceiptItem, type Save, type Share } from '../../contracts/ledger';
+import { categories, type Expense, type Group, type ReceiptItem, type RoundingMode, type Save, type Share } from '../../contracts/ledger';
 import { dateLabel, localDate } from '../../domain/dates';
-import { money, currencySymbol, parseMoney, splitEqual, splitWeighted } from '../../domain/money';
+import { money, currencySymbol, parseMoney, roundingOverflow, roundSplit, splitEqual, splitWeighted } from '../../domain/money';
 import { parseNaturalExpense } from '../../domain/natural';
 import { Avatar, who } from '../../ui/elements';
 import { Form } from '../../ui/form';
@@ -58,16 +58,18 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
   const group = groups.find(g => g.id === groupId) ?? initial;
   const active = group.members.filter(member => !member.removedAt);
   const initialMethod = source?.method ?? 'equal';
-  const initialIncluded = source ? source.shares.map(s => s.memberId).filter(id => active.some(m => m.id === id)) : active.map(m => m.id);
+  const inputs = source?.originalSplit?.shares ?? source?.shares;
+  const initialIncluded = inputs ? inputs.map(s => s.memberId).filter(id => active.some(m => m.id === id)) : active.map(m => m.id);
   function initialCustom(): Record<string, string> {
-    if (!source) return {};
-    if (initialMethod === 'exact') return Object.fromEntries(source.shares.map(s => [s.memberId, asText(s.amount)]));
-    if (initialMethod === 'share') return Object.fromEntries(source.shares.map(s => [s.memberId, String(Math.max(1, s.amount))]));
+    if (!inputs) return {};
+    if (initialMethod === 'exact') return Object.fromEntries(inputs.map(s => [s.memberId, asText(s.amount)]));
+    if (initialMethod === 'share') return Object.fromEntries(inputs.map(s => [s.memberId, String(s.weight ?? Math.max(1, s.amount))]));
     if (initialMethod === 'percent') {
-      const total = source.shares.reduce((sum, share) => sum + share.amount, 0);
+      if (inputs.every(s => s.weight !== undefined)) return Object.fromEntries(inputs.map(s => [s.memberId, formatBps(s.weight!)]));
+      const total = inputs.reduce((sum, share) => sum + share.amount, 0);
       if (!total) return {};
       let left = 10_000;
-      const sorted = [...source.shares].sort((a, b) => a.memberId.localeCompare(b.memberId));
+      const sorted = [...inputs].sort((a, b) => a.memberId.localeCompare(b.memberId));
       const values: Record<string, string> = {};
       sorted.forEach((share, index) => {
         const bps = index === sorted.length - 1 ? left : Math.min(left, Math.floor(share.amount * 10_000 / total));
@@ -85,10 +87,13 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
   const [payerId, setPayer] = useState(source?.payerId ?? group.viewerId);
   const [included, setIncluded] = useState<string[]>(initialIncluded);
   const [method, setMethod] = useState<Expense['method']>(initialMethod);
+  const groupRounding = group.expenseRounding?.mode ?? 'none';
+  const [rounding, setRounding] = useState<RoundingMode>(editing ? editing.rounding ?? 'none' : groupRounding);
   const [custom, setCustom] = useState<Record<string, string>>(initialCustom);
   const [derived, setDerived] = useState<string | null>(null);
   const [guests, setGuests] = useState<GuestDraft[]>(() => (source?.guests ?? []).map(person => ({
-    id: person.id, name: person.name, amount: String(person.amount / 100),
+    id: person.id, name: person.name,
+    amount: asText(source?.originalSplit?.guests.find(guest => guest.id === person.id)?.amount ?? person.amount),
   })));
   const [attachments, setAttachments] = useState<AttachmentMeta[]>(() => editing?.attachments ?? []);
   const [receiptItems, setReceiptItems] = useState<ReceiptItem[]>(() => source?.items ?? []);
@@ -110,7 +115,7 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
   const guestShares = guests.map(person => ({ id: person.id, name: person.name,
     amount: method === 'equal' ? (equal.find(part => part.memberId === person.id)?.amount ?? 0) : (parseMoney(person.amount) ?? 0) }));
   const fronted = guestShares.reduce((sum, person) => sum + person.amount, 0);
-  const exactShares = included.map(memberId => ({ memberId, amount: parseMoney(custom[memberId] ?? '') ?? 0 }));
+  const exactShares = included.map(memberId => ({ memberId, amount: sharePaise(custom[memberId] ?? '') ?? 0 }));
   const percentParts = included.map(memberId => ({ memberId, weight: percentBps(custom[memberId] ?? '') ?? 0 }));
   const percentTotal = percentParts.reduce((sum, part) => sum + part.weight, 0);
   const shareParts = included.map(memberId => ({ memberId, weight: weight(custom[memberId] ?? '') ?? 0 }));
@@ -123,8 +128,8 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
       : [];
   const shares = method === 'equal'
     ? equal.filter(part => included.includes(part.memberId))
-    : method === 'exact' ? exactShares : included.map(memberId => ({
-      memberId, amount: weighted.find(part => part.memberId === memberId)?.amount ?? 0,
+    : method === 'exact' ? exactShares : (method === 'percent' ? percentParts : shareParts).map(part => ({
+      ...part, amount: weighted.find(share => share.memberId === part.memberId)?.amount ?? 0,
     }));
   const remaining = (amount ?? 0) - shares.reduce((sum, s) => sum + s.amount, 0) - fronted;
   const payerParts = active.map(member => ({
@@ -134,6 +139,12 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
   const effectivePayerId = payerMode
     ? payerParts.find(part => part.amount > 0)?.memberId ?? group.viewerId
     : payerId;
+  const rounded = rounding !== 'none' && amount && included.length && remaining >= 0 &&
+    (method === 'equal' || method === 'exact' || weighted.length)
+    ? roundSplit({ amount, payerId: effectivePayerId, method, shares, guests: guestShares, rounding })
+    : undefined;
+  const payerBefore = (shares.find(part => part.memberId === effectivePayerId)?.amount ?? 0) + remaining;
+  const payerAfter = rounded?.shares.find(part => part.memberId === effectivePayerId)?.amount ?? 0;
   const duplicate = group.entries.find((e): e is Expense => e.kind === 'expense' && e.id !== editing?.id && !e.voided &&
     e.amount === amount && e.payerId === effectivePayerId && e.date === date &&
     e.description.trim().toLowerCase() === description.trim().toLowerCase());
@@ -295,18 +306,14 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
     setNaturalNote(notes.join(' '));
   }
 
-  function firstPayer() {
-    return payerMode ? payerParts.find(part => part.amount > 0)?.memberId ?? group.viewerId : payerId;
-  }
-
   return <Form label={duplicate ? 'Save anyway' : editing ? 'Save changes' : amount ? `Save ${money(amount, group.currency)}` : 'Save expense'} submit={() => {
     if (!amount) throw new Error('Enter a positive amount with at most two decimal places.');
     if (!description.trim()) throw new Error('What was the bill for?');
     if (!included.length) throw new Error('Select at least one participant.');
     if (guests.some(person => !person.name.trim())) throw new Error('Name each one-off person.');
     if (method === 'exact') {
-      if (included.some(id => (custom[id] ?? '').trim() !== '' && parseMoney(custom[id] ?? '') === null) ||
-          guests.some(person => (person.amount ?? '').trim() !== '' && parseMoney(person.amount) === null)) {
+      if (included.some(id => (custom[id] ?? '').trim() !== '' && sharePaise(custom[id] ?? '') === null) ||
+          guests.some(person => (person.amount ?? '').trim() !== '' && sharePaise(person.amount) === null)) {
         throw new Error('Check the share amounts.');
       }
       if (remaining < 0) throw new Error('Shares can’t exceed the bill.');
@@ -325,8 +332,8 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
       if (guests.some(person => !parseMoney(person.amount))) throw new Error('Check the one-off amounts.');
       if (baseTotal <= 0) throw new Error('One-off shares must be below the bill.');
     }
-    const primary = firstPayer();
-    if (!active.some(member => member.id === primary)) throw new Error('Choose a payer in this group.');
+    if (rounded === null) throw new Error(roundingOverflow);
+    if (!active.some(member => member.id === effectivePayerId)) throw new Error('Choose a payer in this group.');
     let payers: Share[] | undefined;
     if (payerMode) {
       if (active.some(member => (payerAmounts[member.id] ?? '').trim() !== '' && parseMoney(payerAmounts[member.id] ?? '') === null)) {
@@ -336,15 +343,12 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
       payers = payerParts.filter(part => part.amount > 0);
       if (!payers.length) throw new Error('Choose who paid in this group.');
     }
-    const guestValues = guestShares.map(person => ({ id: person.id, name: person.name, amount: person.amount }));
-    const attached = attachments.length ? attachments : null;
-    const items = receiptItems.length ? receiptItems : undefined;
+    const values = { groupId, revision: group.revision, description, category, amount, date, payerId: effectivePayerId,
+      method, rounding, shares, payers, guests: guestShares, items: receiptItems.length ? receiptItems : undefined,
+      attachments: attachments.length ? attachments : null };
     return save(editing
-      ? { type: 'reviseExpense', groupId, revision: group.revision, id: editing.id, version: editing.version,
-          description, category, amount, date, payerId: primary, method, shares, payers, guests: guestValues,
-          items, attachments: attached }
-      : { type: 'addExpense', groupId, revision: group.revision, description, category, amount, date, payerId: primary,
-          method, shares, payers, guests: guestValues, items, attachments: attached });
+      ? { type: 'reviseExpense', ...values, id: editing.id, version: editing.version }
+      : { type: 'addExpense', ...values });
   }} disabled={uploading}>
     {editing && <p className="hint">Saving keeps the current version in the expense history.</p>}
     <details className="scan-receipt natural-entry">
@@ -378,6 +382,7 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
         const next = groups.find(g => g.id === event.target.value)!;
         const nextActive = next.members.filter(member => !member.removedAt);
         setGroupId(next.id); setPayer(next.viewerId); setIncluded(nextActive.map(m => m.id)); setCustom({}); setDerived(null);
+        setRounding(next.expenseRounding?.mode ?? 'none');
         setAttachments([]); setPayerMode(false); setPayerAmounts({}); setReceiptItems([]);
       }}>{groups.map(g => <option key={g.id} value={g.id}>{g.name}</option>)}</select></label>
       {!payerMode && <label>Paid by<select value={payerId} onChange={e => setPayer(e.target.value)}>
@@ -410,6 +415,21 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
         aria-pressed={method === mode} onClick={() => chooseMethod(mode)}>
         {mode === 'equal' ? 'Equally' : mode === 'exact' ? 'Exact amounts' : mode === 'percent' ? 'Percentages' : 'Shares'}
       </button>)}</div>
+      <fieldset className="mt-4">
+        <legend>Rounding{!editing && groupRounding !== 'none' &&
+          <span className="hint"> · Group default: round {groupRounding}</span>}</legend>
+        <div className="segments rounding">
+          {(['none', 'up', 'down'] as const).map(mode => <button type="button" key={mode}
+            aria-pressed={rounding === mode} onClick={() => setRounding(mode)}>
+            {mode === 'none' ? 'No rounding' : mode === 'up' ? 'Round up' : 'Round down'}
+          </button>)}
+        </div>
+        {rounding !== 'none' && <p aria-live="polite" className={rounded === null ? 'warning' : 'hint'}>
+          {rounded === null ? roundingOverflow : rounded && payerBefore !== payerAfter
+            ? `Payer’s share (${who(group, effectivePayerId)}): ${money(payerBefore, group.currency)} → ${money(payerAfter, group.currency)}. The bill total stays the same.`
+            : 'Shares round to whole units. The first payer takes the difference.'}
+        </p>}
+      </fieldset>
       <div className="segments quick-pairs" aria-label="Quick split shortcuts">
         <button type="button" onClick={() => setIncluded(active.map(member => member.id))}>Everyone</button>
         <button type="button" onClick={() => setIncluded([group.viewerId])}>Only me</button>
@@ -422,22 +442,22 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
         const selected = included.includes(m.id);
         const name = who(group, m.id);
         const equalShare = equal.find(s => s.memberId === m.id);
-        const computed = weighted.find(s => s.memberId === m.id);
+        const computed = (rounded?.shares ?? shares).find(s => s.memberId === m.id);
         return <div className="participant" key={m.id}><label>
           <input type="checkbox" checked={selected} onChange={() => {
             if (selected && derived === m.id) setDerived(null);
             setIncluded(selected ? included.filter(id => id !== m.id) : [...included, m.id]);
           }}/>
           <Avatar name={m.name}/>{name}</label>
-          {selected && (method === 'equal' ? <span>{money(equalShare?.amount ?? 0, group.currency)}</span> :
+          {selected && (method === 'equal' ? <span>{money(computed?.amount ?? 0, group.currency)}</span> :
             method === 'exact' ? <input aria-label={`${name} share`} placeholder={equalShare ? money(equalShare.amount, group.currency) : money(0, group.currency)} inputMode="decimal"
               value={custom[m.id] ?? ''} onChange={e => changeShare(m.id, e.target.value)}/> :
             method === 'percent' ? <span className="split-input"><input aria-label={`${name} percentage`} placeholder="0"
               inputMode="decimal" value={custom[m.id] ?? ''} onChange={e => setCustom({ ...custom, [m.id]: e.target.value })}/><small>%</small></span> :
             <span className="split-input"><input aria-label={`${name} shares`} placeholder="1" inputMode="numeric"
               value={custom[m.id] ?? ''} onChange={e => setCustom({ ...custom, [m.id]: e.target.value })}/><small>×</small></span>)}
-          {selected && method === 'percent' && <small className="hint">{money(computed?.amount ?? 0, group.currency)}</small>}
-          {selected && method === 'share' && <small className="hint">{money(computed?.amount ?? 0, group.currency)}</small>}
+          {selected && (method === 'percent' || method === 'share' || (method === 'exact' && rounded)) &&
+            <small className="hint">{money(computed?.amount ?? 0, group.currency)}</small>}
         </div>;
       })}
       {method === 'exact' && amount !== null && <small role="status"
@@ -455,7 +475,7 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
     <fieldset><legend>One-off people</legend>
       <p className="hint">For someone outside this group who shares only this bill. {who(group, effectivePayerId)} fronts their share until they pay it back.</p>
       {guests.map(person => {
-        const share = guestShares.find(candidate => candidate.id === person.id)?.amount ?? 0;
+        const share = (rounded?.guests ?? guestShares).find(candidate => candidate.id === person.id)?.amount ?? 0;
         return <div className="guest" key={person.id}>
           <div className="field-pair">
             <label>Name<input required maxLength={36} placeholder="Name" value={person.name}
@@ -465,7 +485,8 @@ export function ExpenseForm({ groups, initial, save, repeat, editing, upload, ca
               ? <label>Share<input readOnly aria-label={`${person.name || 'One-off'} share`} value={money(share, group.currency)}/></label>
               : <label>Share<input aria-label={`${person.name || 'One-off'} share`} inputMode="decimal" placeholder="₹0"
                   value={person.amount} onChange={event => setGuests(guests.map(candidate => candidate.id === person.id
-                    ? { ...candidate, amount: event.target.value } : candidate))}/></label>}
+                    ? { ...candidate, amount: event.target.value } : candidate))}/>
+                  {rounded && <small>Rounded: {money(share, group.currency)}</small>}</label>}
           </div>
           <button type="button" className="text-action" onClick={() => setGuests(guests.filter(candidate => candidate.id !== person.id))}>
             Remove one-off person</button>

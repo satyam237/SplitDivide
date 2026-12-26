@@ -25,6 +25,12 @@ Open **Balances → Record earlier payment** or open the original expense and ch
 
 For example, if you owed Rahul ₹20 and a later split put him ₹120 in debt to you, the net is ₹100. Recording the ₹20 you already sent him brings the amount he owes you to ₹120. The payment stays separate from both bills, can be partial, and can be voided by its recorder.
 
+## Round expense shares
+
+In **Add expense → Split between → Rounding**, choose **No rounding**, **Round up** or **Round down**. The group creator can open **Group settings → Round new expenses** to set the default for everyone. Each new bill can override it. Changing the default leaves existing bills alone.
+
+Rounding uses whole units of the group currency. The first payer’s share absorbs the difference, including any leftover cents or paise. For example, on ₹100 split three ways, rounding up makes the other two shares ₹34 each and the payer’s ₹32. Rounding down makes them ₹33 each and the payer’s ₹34. If rounding up would collect more than the bill, choose another option.
+
 ## Settle through the leader
 
 Groups start with direct payments. The group creator can open **Balances → Settle through me**, review the proposed transfers, then confirm. Members with a negative balance pay the creator, who pays each member with a positive balance. A leader whose own net is zero can still have payments to collect and distribute.
