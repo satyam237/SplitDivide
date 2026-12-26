@@ -19,9 +19,9 @@ type MemberProps = {
   removeMember: (memberId: string) => void; permissions: () => void; client?: SharedClient; refresh: () => void;
 };
 
-export function GroupDetail({ tab, addExpense, pay, changeRoute, inspect, ...members }: MemberProps & {
+export function GroupDetail({ tab, addExpense, pay, recordEarlier, changeRoute, inspect, ...members }: MemberProps & {
   tab: string; addExpense: () => void;
-  pay: (payment: Payment) => void; changeRoute: () => void; inspect: Inspect;
+  pay: (payment: Payment) => void; recordEarlier: (beforeExpenseId: string) => void; changeRoute: () => void; inspect: Inspect;
 }) {
   const { group } = members;
   const active = activeMembers(group);
@@ -48,7 +48,7 @@ export function GroupDetail({ tab, addExpense, pay, changeRoute, inspect, ...mem
     </>}
     {tab === 'balances' && <div className="columns">
       <MemberBalances key={group.id} group={group}/>
-      <Settlement group={group} pay={pay} changeRoute={changeRoute}/>
+      <Settlement group={group} pay={pay} recordEarlier={recordEarlier} changeRoute={changeRoute}/>
     </div>}
     {tab === 'members' && <GroupMembers {...members}/>}
   </>;

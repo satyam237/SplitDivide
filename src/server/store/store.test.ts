@@ -285,6 +285,33 @@ describe('shared Postgres ledger', () => {
     }
   });
 
+  it('validates an earlier payment against the cutoff and syncs one receipt to both parties', async () => {
+    const created = await startGoa();
+    const [me, rahul] = created.members.map(m => m.id);
+    const invite = await store.issue(owner, target(created, 1));
+    await store.claim(guest, invite.token);
+    const add = async (actor: Account, payerId: string, amount: number, date: string) => {
+      const group = await groupFor(actor);
+      return store.write(actor, request({ type: 'addExpense', groupId: group.id, revision: group.revision,
+        description: 'Lunch', category: 'Food', amount, date, payerId, method: 'equal',
+        shares: [me, rahul].map(memberId => ({ memberId, amount: 0 })) }));
+    };
+    await add(guest, rahul, 4000, '2025-01-01');
+    const { groups: [group] } = await add(owner, me, 24000, '2025-01-03');
+    const payment: Command = { type: 'recordEarlierPayment', groupId: group.id, revision: group.revision,
+      from: me, to: rahul, amount: 2000, date: '2025-01-02', beforeExpenseId: group.entries[0].id };
+    await expect(store.write(owner, request({ ...payment, amount: 2001 }))).rejects.toMatchObject({ code: 'invalid' });
+    const receipt = request(payment);
+    await store.write(owner, receipt);
+    await store.write(owner, receipt);
+    await expect(store.write(guest, request(payment))).rejects.toMatchObject({ code: 'conflict' });
+    const synced = await groupFor(guest);
+    expect(synced.entries).toHaveLength(3);
+    expect(synced.entries[0]).toMatchObject({ kind: 'payment', date: payment.date, beforeExpenseId: payment.beforeExpenseId });
+    expect(positions(synced).map(m => m.net)).toEqual([12000, -12000, 0]);
+    await expect(store.write(guest, request({ ...payment, revision: synced.revision }))).rejects.toMatchObject({ code: 'invalid' });
+  });
+
   it('voids a payment only for its recorder with conflict checks and replay', async () => {
     let group = await startGoa();
     group = (await store.write(owner, bill(group, 300_000, group.viewerId))).groups[0];

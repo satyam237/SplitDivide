@@ -60,6 +60,8 @@ const entry = z.discriminatedUnion('kind', [
   base.extend({ kind: z.literal('expense'), ...expenseFields.shape,
     voided: voidedInfo.nullish(), history: z.array(revision).max(100).optional() }),
   base.extend({ kind: z.literal('payment'), ...paymentFields.shape, voided: voidedInfo.nullish(),
+    // An explicit cutoff also orders a late payment between same-day expenses.
+    beforeExpenseId: id.optional(),
     // Derived at commit, never taken from a payment request.
     settlementId: id.optional() }),
 ]);
@@ -99,6 +101,7 @@ export const commandSchema = z.discriminatedUnion('type', [
   targeted.extend({ type: z.literal('voidPayment'), id, version: z.int().positive(), reason }),
   targeted.extend({ type: z.literal('setGuestPaid'), id, version: z.int().positive(), guestId: id, paid: z.boolean() }),
   targeted.extend({ type: z.literal('recordPayment'), ...paymentFields.shape }),
+  targeted.extend({ type: z.literal('recordEarlierPayment'), ...paymentFields.shape, beforeExpenseId: id, date: z.iso.date() }),
   targeted.extend({ type: z.literal('setSettlementRoute'), mode: settlementMode }),
   z.object({ type: z.literal('addPersonal'), ...personalFields.shape }).refine(validPersonalRecord),
   z.object({ type: z.literal('revisePersonal'), id, version: z.int().positive(), ...personalFields.shape }).refine(validPersonalRecord),

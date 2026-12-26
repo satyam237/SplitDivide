@@ -4,6 +4,7 @@ import type { ExpenseRevision, Group, Entry, Expense, PaymentEntry } from '../..
 import { dateLabel } from '../../domain/dates';
 import { expenseRevisions } from '../../domain/expense';
 import { change, expensePayers, money } from '../../domain/money';
+import { chronologicalEntries, earlierPayments } from '../../domain/money/earlier-payments';
 import { EntryIcon, who } from '../../ui/elements';
 import { AttachmentList } from '../expenses/attachments';
 
@@ -22,8 +23,10 @@ export function Activity({ groups, inspect, limit, detail = false }: {
   groups: Group[]; inspect: Inspect; limit?: number; detail?: boolean;
 }) {
   const [shown, setShown] = useState(20);
-  const items = groups.flatMap(group => group.entries.map(entry => ({ group, entry })))
-    .sort((a, b) => b.entry.createdAt.localeCompare(a.entry.createdAt));
+  // The group timeline follows the money; recent activity follows recording time.
+  const items = groups.flatMap(group => (detail ? chronologicalEntries(group).reverse() : group.entries)
+    .map(entry => ({ group, entry })));
+  if (!detail) items.sort((a, b) => b.entry.createdAt.localeCompare(a.entry.createdAt));
   const visible = items.slice(0, limit ?? shown);
   if (!items.length) return <p className="empty">No expenses yet. Add the first bill to get started.</p>;
   return <><div className="panel">{visible.map(({ group, entry }) => {
@@ -78,10 +81,11 @@ function describe(group: Group, before: ExpenseRevision | undefined, after: Expe
   return parts.length ? `Changed ${parts.join(', ')}` : 'No visible change';
 }
 
-export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment, togglePaid, readAttachment }: {
+export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment, recordEarlier, togglePaid, readAttachment }: {
   group: Group; entry: Entry; repeat: (expense: Expense) => void;
   edit?: (expense: Expense) => void; voidEntry?: (expense: Expense) => void;
   voidPayment?: (payment: PaymentEntry) => void;
+  recordEarlier: (beforeExpenseId: string) => void;
   togglePaid?: (group: Group, expense: Expense, guestId: string, paid: boolean) => Promise<void>;
   readAttachment?: (id: string) => Promise<Blob>;
 }) {
@@ -90,6 +94,11 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
   const revisions = entry.kind === 'expense' ? expenseRevisions(entry) : [];
   const manage = entry.kind === 'expense' && entry.creatorId === group.viewerId && !entry.voided;
   const paymentManage = entry.kind === 'payment' && entry.creatorId === group.viewerId && !entry.voided;
+  const options = entry.kind === 'expense' && !entry.voided ? earlierPayments(group) : [];
+  const afterThis = options.find(option => option.after.id === entry.id);
+  const beforeThis = options.find(option => option.before.id === entry.id);
+  const cutoff = entry.kind === 'payment' && entry.beforeExpenseId
+    ? group.entries.find(e => e.kind === 'expense' && e.id === entry.beforeExpenseId) : null;
   return <div className="sheet-body">
     <EntryIcon entry={entry}/>
     <h3>{entry.kind === 'expense' ? entry.description : 'Payment'} · {money(entry.amount, group.currency)}{' '}
@@ -126,6 +135,12 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
       </section>}
       {error && <p role="alert" className="error">{error}</p>}
       <AttachmentList attachments={entry.attachments ?? []} read={readAttachment}/>
+      {afterThis ? <div className="line">
+        <span>Paid before <strong>{afterThis.before.description}</strong>?</span>
+        <button className="secondary shrink-0" type="button" aria-label={`Mark paid before ${afterThis.before.description}`} onClick={() => recordEarlier(afterThis.before.id)}>Mark paid</button>
+      </div> : beforeThis && <button type="button" className="secondary" onClick={() => recordEarlier(entry.id)}>
+        Record payment before this expense
+      </button>}
       {entry.voided && <p className="warning" role="status">Voided by {who(group, entry.voided.by)}: {entry.voided.reason}. It no longer affects balances or suggestions.</p>}
       {revisions.length > 1 && <section className="history" aria-label="Change history">
         <h4>History</h4>
@@ -144,6 +159,7 @@ export function EntryDetail({ group, entry, repeat, edit, voidEntry, voidPayment
       </div>
     </> : <>
       <p>{who(group, entry.from)} paid {who(group, entry.to)} {money(entry.amount, group.currency)}.</p>
+      {cutoff?.kind === 'expense' && <p className="hint">Paid before {cutoff.description} · Recorded {when(entry.createdAt)}</p>}
       {entry.settlementId && <p className="hint">Recorded through the group leader.</p>}
       {entry.voided && <p className="warning" role="status">Voided by {who(group, entry.voided.by)}: {entry.voided.reason}. It no longer affects balances.</p>}
       {paymentManage && voidPayment && <div className="row-actions">

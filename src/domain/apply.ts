@@ -4,6 +4,7 @@ import { appendRevision, expenseRevisions, expenseValues } from './expense';
 import { activeMembers, allocateRemainder, change, checkShares, paymentLimit, splitEqual } from './money';
 import { canAddMembers, memberLabels } from './membership';
 import { localDate } from './dates';
+import { earlierPayments } from './money/earlier-payments';
 
 /** Resolve member shares and one-off people together. The payer fronts the one-off total. */
 function resolveSplit(command: Extract<Command, { type: 'addExpense' | 'reviseExpense' }>, group: Group,
@@ -180,11 +181,19 @@ function addToGroup(group: Group, command: Extract<Command, { groupId: string }>
       history: [{ ...values, version: 1, action: 'created', actorId: base.creatorId, at: base.createdAt }] };
   } else {
     const { from, to, amount } = command;
-    const active = activeMembers(group);
-    if (![from, to].includes(group.viewerId) || !active.some(m => m.id === from) || !active.some(m => m.id === to) ||
-        !Number.isSafeInteger(amount) || amount <= 0 ||
-        amount > paymentLimit(group, from, to)) throw new Error('Check the payment direction and outstanding balances.');
-    entry = { ...base, kind: 'payment', from, to, amount, date: localDate(),
+    const earlier = command.type === 'recordEarlierPayment';
+    const window = earlier ? earlierPayments(group).find(option => option.before.id === command.beforeExpenseId) : null;
+    if (earlier && (!window || command.date < window.after.date || command.date > window.latestDate)) {
+      throw new Error('Check the payment date and the expenses it falls between.');
+    }
+    const limit = window
+      ? window.payments.find(p => p.from === from && p.to === to)?.amount ?? 0
+      : paymentLimit(group, from, to);
+    if (![from, to].includes(group.viewerId) || !Number.isSafeInteger(amount) || amount <= 0 || amount > limit) {
+      throw new Error('Check the payment direction and outstanding balances.');
+    }
+    entry = { ...base, kind: 'payment', from, to, amount,
+      ...(earlier ? { beforeExpenseId: command.beforeExpenseId, date: command.date } : { date: localDate() }),
       ...(group.settlement?.mode === 'leader' && { settlementId: group.settlement.id }) };
   }
   return { ...updated, entries: [entry, ...group.entries] };

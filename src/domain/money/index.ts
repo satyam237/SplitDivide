@@ -137,15 +137,25 @@ export function leaderPlan(group: Group) {
   return { leader, collect, distribute, own, progress, transfers };
 }
 
-export function paymentLimit(group: Group, from: string, to: string) {
-  if (from === to) return 0;
+type Position = { id: string; net: number };
+
+/** Same route rules for today's positions and a historical balance snapshot. */
+export function transferLimit(group: Group, sender: Position, receiver: Position) {
+  if (sender.id === receiver.id) return 0;
   if (group.settlement?.mode === 'leader') {
-    return leaderPlan(group).transfers.find(p => p.from === from && p.to === to)?.amount ?? 0;
+    if (group.settlement.creatorId !== group.ownerId) return 0;
+    if (sender.id === group.ownerId) return Math.max(0, receiver.net);
+    if (receiver.id === group.ownerId) return Math.max(0, -sender.net);
+    return 0;
   }
+  return Math.max(0, Math.min(-sender.net, receiver.net));
+}
+
+export function paymentLimit(group: Group, from: string, to: string) {
   const balances = positions(group);
   const sender = balances.find(m => m.id === from);
   const receiver = balances.find(m => m.id === to);
-  return sender && receiver ? Math.max(0, Math.min(-sender.net, receiver.net)) : 0;
+  return sender && receiver ? transferLimit(group, sender, receiver) : 0;
 }
 
 export function suggestions(group: Group, mode: SettlementMode = group.settlement?.mode ?? 'direct'): Payment[] {

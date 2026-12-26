@@ -19,6 +19,12 @@ Use a disposable Supabase project. Follow [identity setup](src/server/identity/R
 3. Reload. Under **Balances**, you should be owed ₹2,000; the other two members each owe ₹1,000. Record a partial payment and verify group spending stays ₹3,000.
 4. The separate **Goa getaway** sample starts after step 3 in the [planned acceptance test](plan.md). Use it to try a ₹200 repayment.
 
+## Record a missed payment
+
+Open **Balances → Record earlier payment** or open the original expense and choose **Mark paid**. Select the expense that came **after** the payment, check who paid whom, and enter the date and amount. The app uses the balance before that expense, even for two splits on the same day. The preview shows how the payment changes your current balance.
+
+For example, if you owed Rahul ₹20 and a later split put him ₹120 in debt to you, the net is ₹100. Recording the ₹20 you already sent him brings the amount he owes you to ₹120. The payment stays separate from both bills, can be partial, and can be voided by its recorder.
+
 ## Settle through the leader
 
 Groups start with direct payments. The group creator can open **Balances → Settle through me**, review the proposed transfers, then confirm. Members with a negative balance pay the creator, who pays each member with a positive balance. A leader whose own net is zero can still have payments to collect and distribute.

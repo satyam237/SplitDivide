@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-react';
 import type { Entry, Group, Member } from '../../contracts/ledger';
 import { dateLabel } from '../../domain/dates';
 import { change, expensePayers, money, positions } from '../../domain/money';
+import { chronologicalEntries } from '../../domain/money/earlier-payments';
 import { Avatar, Sheet, who } from '../../ui/elements';
 import styles from './explanation.module.css';
 
@@ -50,7 +51,7 @@ export function MemberBalances({ group }: { group: Group }) {
 function Explanation({ group, member: { id, net } }: { group: Group; member: Member & { net: number } }) {
   let paid = 0, share = 0, sent = 0, received = 0;
   const lines: { entry: Entry; title: string; detail: string; impact: number }[] = [];
-  for (const entry of group.entries) {
+  for (const entry of chronologicalEntries(group)) {
     if (entry.kind === 'payment') {
       const outgoing = entry.from === id;
       if (!outgoing && entry.to !== id) continue;
@@ -78,7 +79,7 @@ function Explanation({ group, member: { id, net } }: { group: Group; member: Mem
         impact: change(entry, id) });
     }
   }
-  lines.sort((a, b) => b.entry.date.localeCompare(a.entry.date) || b.entry.createdAt.localeCompare(a.entry.createdAt));
+  lines.reverse();
   const totals = [
     { label: 'Paid', value: paid }, { label: 'Share', value: share },
     { label: 'Sent', value: sent }, { label: 'Received', value: received },

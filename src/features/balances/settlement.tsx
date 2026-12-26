@@ -1,4 +1,5 @@
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, CheckCircle2 } from 'lucide-react';
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, CheckCircle2, History } from 'lucide-react';
+import { earlierPayments } from '../../domain/money/earlier-payments';
 import type { Group, Payment, Save } from '../../contracts/ledger';
 import { activeMembers, leaderPlan, money, suggestions } from '../../domain/money';
 import { who } from '../../ui/elements';
@@ -34,9 +35,10 @@ function Progress({ totals, currency }: { totals?: { paid: number; received: num
 }
 
 /** Only the group creator can switch the route. Every member sees the same plan. */
-export function Settlement({ group, pay, changeRoute }: {
-  group: Group; pay: (payment: Payment) => void; changeRoute: () => void;
+export function Settlement({ group, pay, recordEarlier, changeRoute }: {
+  group: Group; pay: (payment: Payment) => void; recordEarlier: (beforeExpenseId: string) => void; changeRoute: () => void;
 }) {
+  const earlier = earlierPayments(group)[0];
   const owner = group.ownerId === group.viewerId;
   const plan = group.settlement?.mode === 'leader' ? leaderPlan(group) : null;
   const transfers = plan?.transfers ?? suggestions(group);
@@ -76,6 +78,9 @@ export function Settlement({ group, pay, changeRoute }: {
       </div>)}</div>}
       {!!transfers.length && <p className="hint">{plan ? 'Each payment goes to or from the group leader.' :
         'Suggested payments use net balances, so you may repay someone other than the original payer.'} Only record payments you made or received.</p>}
+      {earlier && <button className="secondary" type="button" onClick={() => recordEarlier(earlier.before.id)}>
+        <History size={17} aria-hidden="true"/>Record earlier payment
+      </button>}
     </div>
   </section>;
 }

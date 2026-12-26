@@ -13,6 +13,7 @@ import { previewAttachments } from '../client/attachments';
 import type { Entry, Expense, Group, Payment, PaymentEntry, PersonalEntry, Save } from '../contracts/ledger';
 import { Activity, EntryDetail } from '../features/activity/list';
 import { ExpenseUpdates } from '../features/activity/updates';
+import { EarlierPaymentForm } from '../features/balances/earlier-payment';
 import { PaymentForm } from '../features/balances/payment';
 import { RouteConfirmation } from '../features/balances/settlement';
 import { VoidPayment } from '../features/balances/void';
@@ -59,6 +60,7 @@ type Modal = { kind: 'New group' | 'Account' | 'Remove sample groups' }
   | { kind: 'Void expense'; group: Group; expense: Expense }
   | { kind: 'Change settlement route'; group: Group }
   | { kind: 'Record payment'; group: Group; payment: Payment }
+  | { kind: 'Record earlier payment'; group: Group; beforeExpenseId: string }
   | { kind: 'Void payment'; group: Group; payment: PaymentEntry }
   | { kind: 'Details'; group: Group; entry: Entry }
   | { kind: 'New record'; direction: PersonalEntry['direction'] }
@@ -164,6 +166,7 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       manageInvite={shared ? memberId => open({ kind: 'Group invite', group, memberId }) : undefined}
       removeMember={member => open({ kind: 'Remove member', group, memberId: member })}
       changeRoute={() => open({ kind: 'Change settlement route', group })}
+      recordEarlier={beforeExpenseId => open({ kind: 'Record earlier payment', group, beforeExpenseId })}
       pay={payment => open({ kind: 'Record payment', group, payment })}/> : shared && params.has('group') ?
       <section className="notice"><h1>Group unavailable</h1><p>This group doesn’t exist or isn’t shared with this account.</p>
         <Link className="text-action" href="/?view=groups">All groups</Link></section> : <>
@@ -267,12 +270,15 @@ function Workspace({ shared, provider, logOut, hasEmail }: {
       {modal.kind === 'Change settlement route' && modalGroup?.ownerId === modalGroup?.viewerId &&
         <RouteConfirmation group={modal.group} save={submit}/>}
       {modal.kind === 'Record payment' && <PaymentForm group={modal.group} payment={modal.payment} save={submit}/>}
+      {modal.kind === 'Record earlier payment' &&
+        <EarlierPaymentForm group={modal.group} initialCutoff={modal.beforeExpenseId} save={submit}/>}
       {modal.kind === 'Void payment' && <VoidPayment group={modalGroup ?? modal.group} payment={modal.payment} save={submit}/>}
       {modal.kind === 'Details' && detailEntry && <EntryDetail group={modalGroup ?? modal.group} entry={detailEntry}
         repeat={repeat => open({ kind: 'Add expense', group: modal.group, repeat })}
         edit={expense => open({ kind: 'Edit expense', group: modal.group, expense })}
         voidEntry={expense => open({ kind: 'Void expense', group: modal.group, expense })}
         voidPayment={payment => open({ kind: 'Void payment', group: modal.group, payment })}
+        recordEarlier={beforeExpenseId => open({ kind: 'Record earlier payment', group: modalGroup ?? modal.group, beforeExpenseId })}
         readAttachment={attachmentClient.read}
         togglePaid={(target, expense, guestId, paid) => save({ type: 'setGuestPaid', groupId: target.id,
           revision: target.revision, id: expense.id, version: expense.version, guestId, paid })}/>}
